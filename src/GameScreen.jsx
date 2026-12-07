@@ -360,6 +360,9 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   const [editingIdx, setEditingIdx] = useState(null);
   const [editPlayerId, setEditPlayerId] = useState(null);
   const [editKey, setEditKey] = useState(null);
+  // Quick prompts: after a make ask for the assist, after a miss ask for the rebound
+  const [promptsOn, setPromptsOn] = useState(() => { try { return localStorage.getItem('xovr_prompts') !== 'off'; } catch (e) { return true; } });
+  const [followUp, setFollowUp] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -447,6 +450,18 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
     setSelectedPlayer(null);
   };
 
+  // Tag the assist or rebound picked in the follow-up window
+  const pickFollowUp = (playerId, key) => {
+    commitStatOnly(playerId, key, false);
+    setFollowUp(null);
+  };
+  const togglePrompts = () => {
+    const next = !promptsOn;
+    setPromptsOn(next);
+    try { localStorage.setItem('xovr_prompts', next ? 'on' : 'off'); } catch (e) { /* ignore */ }
+    if (!next) setFollowUp(null);
+  };
+
   const handleCourtTap = (x, y, px, py, rectW, rectH) => {
     if (!selectedPlayer) return;
     setPendingShot({ x, y, px, py, rectW, rectH, is2pt: isInsideArc(x, y) });
@@ -455,12 +470,17 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   const confirmShot = (make) => {
     if (!pendingShot || !selectedPlayer) return;
     const { x, y, is2pt } = pendingShot;
+    const shooter = selectedPlayer;
     const key = is2pt ? (make ? '2PM' : '2PA') : (make ? '3PM' : '3PA');
     const sid = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    commitStatOnly(selectedPlayer, key, true, sid);
-    setShotLog(prev => [...prev, { sid, playerId: selectedPlayer, statKey: key, x, y, make, period: currentPeriod }]);
+    commitStatOnly(shooter, key, true, sid);
+    setShotLog(prev => [...prev, { sid, playerId: shooter, statKey: key, x, y, make, period: currentPeriod }]);
     setPendingShot(null);
     setSelectedPlayer(null);
+    if (promptsOn) {
+      if (make && shooter !== 'OPP') setFollowUp({ type: 'ast', shooter });
+      else if (!make) setFollowUp({ type: 'reb', side: shooter === 'OPP' ? 'opp' : 'us' });
+    }
   };
 
   // Find the shotLog index that belongs to an action (by id, or fall back to last match for older entries)
@@ -525,7 +545,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   };
   const undoTimeout = () => setTimeoutLog(prev => prev.slice(0, -1));
 
-  const ourScore = players.reduce((s,p) => s+calcPts(statsFor(p.id)), 0);
+  const ourScore = players.reduce((s,p) => s+calcPts(statsFor(p.id)), 0) + calcPts(statsFor('UNK'));
   const oppScore = calcPts(statsFor('OPP'));
   const playLogRef = useRef(null);
   const autoSaveTimer = useRef(null);
@@ -646,11 +666,13 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
 
   const labelForPlayer = (pid) => {
     if (pid === 'OPP') return oppAbbr;
+    if (pid === 'UNK') return '❓ Unknown';
     const p = players.find(pl => pl.id === pid);
     return p ? `#${p.number||'—'} ${(p.name||'').split(' ')[0]}` : '#?';
   };
 
   const editingAction = editingIdx != null ? actionHistory[editingIdx] : null;
+  const unknownCount = actionHistory.filter(a => a.playerId === 'UNK').length;
   const lastTimeout = timeoutLog.length > 0 ? timeoutLog[timeoutLog.length - 1] : null;
 
   // Period jump buttons: all regulation periods, plus any overtimes reached
@@ -659,15 +681,21 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
     periodJumpOptions.push({ n: p, label: p > gameFormat.periods ? (p - gameFormat.periods > 1 ? 'OT' + (p - gameFormat.periods) : 'OT') : (gameFormat.periodLabel || 'Q').slice(0,1).toUpperCase() + p });
   }
 
-  // Box score view options
-  const boxViewOptions = [{ key: 'game', label: 'Game' }];
-  if (gameFormat.periods % 2 === 0) {
-    boxViewOptions.push({ key: 'h1', label: '1st Half' });
-    boxViewOptions.push({ key: 'h2', label: '2nd Half' });
+  // Box score view options, in the order coaches read them: Q1, Q2, 1st Half, Q3, Q4, 2nd Half, OT, Final
+  const periodWord = (p) => p > gameFormat.periods ? (p - gameFormat.periods > 1 ? 'OT' + (p - gameFormat.periods) : 'OT') : (gameFormat.periodLabel || 'Q').slice(0,1).toUpperCase() + p;
+  const boxViewOptions = [];
+  const evenPeriods = gameFormat.periods % 2 === 0;
+  for (let p = 1; p <= gameFormat.periods; p++) {
+    boxViewOptions.push({ key: 'p' + p, label: periodWord(p) });
+    if (evenPeriods && p === gameFormat.periods / 2) boxViewOptions.push({ key: 'h1', label: '1st Half' });
+    if (evenPeriods && p === gameFormat.periods) boxViewOptions.push({ key: 'h2', label: '2nd Half' });
   }
-  for (let p = 1; p <= Math.max(currentPeriod, gameFormat.periods); p++) {
-    boxViewOptions.push({ key: 'p' + p, label: p > gameFormat.periods ? (p - gameFormat.periods > 1 ? 'OT' + (p - gameFormat.periods) : 'OT') : (gameFormat.periodLabel || 'Q').slice(0,1).toUpperCase() + p });
-  }
+  for (let p = gameFormat.periods + 1; p <= currentPeriod; p++) boxViewOptions.push({ key: 'p' + p, label: periodWord(p) });
+  boxViewOptions.push({ key: 'game', label: 'Final' });
+  const boxStats = viewStats(boxView);
+  const boxHasUnknown = Object.values(boxStats.UNK || {}).some(v => v > 0);
+  const boxPlayers = boxHasUnknown ? [...players, { id: 'UNK', number: '?', name: 'Unknown' }] : players;
+  const finalHasUnknown = Object.values(stats.UNK || {}).some(v => v > 0);
 
   // Small round foul-count badge (number only)
   const foulCircle = (pf) => {
@@ -720,8 +748,9 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
       {foulToast && (() => {
         const c = foulBadgeColors(foulToast.count);
         const isOpp = foulToast.pid === 'OPP';
-        const out = !isOpp && foulToast.count >= FOUL_OUT;
-        const warn = !isOpp && foulToast.count === FOUL_OUT - 1;
+        const isTeamish = isOpp || foulToast.pid === 'UNK';
+        const out = !isTeamish && foulToast.count >= FOUL_OUT;
+        const warn = !isTeamish && foulToast.count === FOUL_OUT - 1;
         const teamBonus = foulToast.team >= foulBonusAt;
         return (
           <div style={{ position: 'fixed', top: 12, left: 0, right: 0, display: 'flex', justifyContent: 'center', zIndex: 130, pointerEvents: 'none' }}>
@@ -729,6 +758,41 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
               <div style={{ fontSize: 14, fontWeight: 800, color: '#ffffff' }}>{labelForPlayer(foulToast.pid)} · PF {foulToast.count}</div>
               {(out || warn) && <div style={{ fontSize: 12, fontWeight: 900, color: out ? '#f87171' : '#fb923c', marginTop: 2 }}>{out ? 'FOULED OUT' : '1 more = out'}</div>}
               <div style={{ fontSize: 12, fontWeight: 800, color: teamBonus ? '#f87171' : '#cbd5e1', marginTop: 2 }}>Team fouls: {foulToast.team}{teamBonus ? ' · BONUS' : ''}</div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Assist / rebound follow-up prompt */}
+      {followUp && (() => {
+        const isAst = followUp.type === 'ast';
+        const accent = isAst ? COLORS.green : COLORS.gold;
+        const pickBtn = { padding: '14px 6px', borderRadius: 9, fontWeight: 800, fontSize: 14, cursor: 'pointer', background: COLORS.navyDark, color: COLORS.text, border: `2px solid ${COLORS.border}`, textAlign: 'center' };
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 125, padding: 12 }}>
+            <div style={{ background: COLORS.navyMid, color: COLORS.text, border: `2px solid ${accent}`, borderRadius: 12, padding: 16, width: '100%', maxWidth: 340, maxHeight: '88vh', overflowY: 'auto' }}>
+              <div style={{ fontWeight: 900, fontSize: 17, color: accent, marginBottom: 2 }}>{isAst ? 'Assist?' : 'Rebound?'}</div>
+              <div style={{ fontSize: 12, color: COLORS.muted, marginBottom: 12 }}>
+                {isAst ? `${labelForPlayer(followUp.shooter)} made it` : `${followUp.side === 'us' ? ourAbbr.slice(0,4) : oppAbbr.slice(0,4)} missed`}
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 10 }}>
+                {isAst && courtPlayers.filter(p => p.id !== followUp.shooter).map(p => (
+                  <button key={p.id} onClick={() => pickFollowUp(p.id, 'AST')} style={pickBtn}>#{p.number||'—'} {(p.name||'').split(' ')[0]}</button>
+                ))}
+                {isAst && followUp.shooter !== 'UNK' && (
+                  <button onClick={() => pickFollowUp('UNK', 'AST')} style={{ ...pickBtn, borderStyle: 'dashed', borderColor: '#f97316' }}>❓ Unknown</button>
+                )}
+                {!isAst && courtPlayers.map(p => (
+                  <button key={p.id} onClick={() => pickFollowUp(p.id, followUp.side === 'us' ? 'O' : 'D')} style={pickBtn}>#{p.number||'—'} {(p.name||'').split(' ')[0]}<div style={{ fontSize: 10, color: COLORS.muted, fontWeight: 700 }}>{followUp.side === 'us' ? 'OFF REB' : 'DEF REB'}</div></button>
+                ))}
+                {!isAst && (
+                  <button onClick={() => pickFollowUp('UNK', followUp.side === 'us' ? 'O' : 'D')} style={{ ...pickBtn, borderStyle: 'dashed', borderColor: '#f97316' }}>❓ Unknown<div style={{ fontSize: 10, color: COLORS.muted, fontWeight: 700 }}>{followUp.side === 'us' ? 'OFF REB' : 'DEF REB'}</div></button>
+                )}
+                {!isAst && (
+                  <button onClick={() => pickFollowUp('OPP', followUp.side === 'us' ? 'D' : 'O')} style={{ ...pickBtn, borderColor: COLORS.red }}>{oppAbbr}<div style={{ fontSize: 10, color: COLORS.muted, fontWeight: 700 }}>{followUp.side === 'us' ? 'DEF REB' : 'OFF REB'}</div></button>
+                )}
+              </div>
+              <button onClick={() => setFollowUp(null)} style={{ width: '100%', padding: 14, background: accent, color: COLORS.textDark, border: 'none', borderRadius: 9, fontWeight: 900, fontSize: 15, cursor: 'pointer' }}>{isAst ? 'No Assist' : 'No Rebound'}</button>
             </div>
           </div>
         );
@@ -836,6 +900,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
               </button>
             );
           })}
+          <button onClick={() => setSelectedPlayer(selectedPlayer === 'UNK' ? null : 'UNK')} style={{ padding: '8px 3px', borderRadius: 7, border: selectedPlayer === 'UNK' ? `2px solid ${COLORS.gold}` : '2px dashed #f97316', background: selectedPlayer === 'UNK' ? COLORS.goldLight : 'rgba(249,115,22,0.12)', color: selectedPlayer === 'UNK' ? COLORS.textDark : '#fb923c', cursor: 'pointer', textAlign: 'center', flexShrink: 0, fontSize: 11, fontWeight: 900 }}>❓ Unknown</button>
         </div>
         <div style={{ flex: 1 }}>
           <MiniCourtTappable courtColor={court} laneColor={lane} onTap={handleCourtTap} pendingShot={pendingShot} onConfirmShot={confirmShot} onCancelShot={() => setPendingShot(null)} COLORS={COLORS} />
@@ -853,13 +918,16 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
         </div>
       </div>
 
-      {onBack && <button onClick={onBack} style={{ marginBottom: 8, padding: '4px 10px', fontSize: 11, background: 'none', border: `1px solid ${COLORS.border}`, color: COLORS.muted, borderRadius: 6, cursor: 'pointer' }}>← {backLabel || 'Back'}</button>}
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
+        {onBack && <button onClick={onBack} style={{ padding: '4px 10px', fontSize: 11, background: 'none', border: `1px solid ${COLORS.border}`, color: COLORS.muted, borderRadius: 6, cursor: 'pointer' }}>← {backLabel || 'Back'}</button>}
+        <button onClick={togglePrompts} title="Ask for the assist after a make and the rebound after a miss" style={{ marginLeft: 'auto', padding: '4px 10px', fontSize: 11, fontWeight: 800, background: promptsOn ? COLORS.goldLight : 'none', border: `1px solid ${promptsOn ? COLORS.gold : COLORS.border}`, color: promptsOn ? COLORS.gold : COLORS.muted, borderRadius: 6, cursor: 'pointer' }}>⚡ Ast/Reb prompts: {promptsOn ? 'ON' : 'OFF'}</button>
+      </div>
 
       {/* Play log — tap any entry to edit or delete it */}
       {actionHistory.length > 0 && (
         <div style={{ marginBottom: 10 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 }}>
-            <span style={{ fontSize: 10, color: COLORS.muted, fontWeight: 700 }}>PLAY LOG · {actionHistory.length} tags · tap one to edit</span>
+            <span style={{ fontSize: 10, color: COLORS.muted, fontWeight: 700 }}>PLAY LOG · {actionHistory.length} tags · tap one to edit{unknownCount > 0 && <span style={{ color: '#fb923c', marginLeft: 6 }}>· ❓ {unknownCount} to assign</span>}</span>
             <button onClick={() => setLogExpanded(v => !v)} style={{ padding: '2px 8px', background: 'none', border: `1px solid ${COLORS.border}`, borderRadius: 6, color: COLORS.gold, fontSize: 10, fontWeight: 700, cursor: 'pointer' }}>{logExpanded ? '▼ Collapse' : '▲ Expand'}</button>
           </div>
           <div ref={playLogRef} style={{ height: logExpanded ? 240 : 52, overflowY: 'auto', borderRadius: 6, background: 'rgba(255,255,255,0.04)', border: `1px solid ${COLORS.border}`, padding: '2px 4px' }}>
@@ -870,7 +938,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
               const isLast = i===actionHistory.length-1;
               return (
                 <div key={`${a.sid||a.playerId}-${a.key}-${i}`} onClick={() => openEdit(i)}
-                  style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: logExpanded ? '7px 6px' : '2px 4px', marginBottom: logExpanded ? 2 : 0, borderRadius: 5, cursor: 'pointer', fontSize: logExpanded ? 12 : 11, fontWeight: isLast?800:600, color: isGreen?COLORS.statPosText:COLORS.statNegText, background: isLast?(isGreen?COLORS.statPosBg:COLORS.statNegBg):'rgba(255,255,255,0.03)' }}>
+                  style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: logExpanded ? '7px 6px' : '2px 4px', marginBottom: logExpanded ? 2 : 0, borderRadius: 5, cursor: 'pointer', fontSize: logExpanded ? 12 : 11, fontWeight: isLast?800:600, color: isGreen?COLORS.statPosText:COLORS.statNegText, background: isLast?(isGreen?COLORS.statPosBg:COLORS.statNegBg):'rgba(255,255,255,0.03)', outline: a.playerId === 'UNK' ? '2px dashed #f97316' : 'none' }}>
                   <span><span style={{ color: COLORS.muted, marginRight: 6 }}>{i+1}.</span>{label}</span>
                   <span>{def?def.label:a.key}{a.loggedShot ? ' 📍' : ''} ✎</span>
                 </div>
@@ -896,6 +964,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
                 const sel = editPlayerId === p.id;
                 return <button key={p.id} onClick={() => setEditPlayerId(p.id)} style={{ padding: '8px 10px', borderRadius: 8, fontSize: 13, fontWeight: 700, cursor: 'pointer', border: sel ? `2px solid ${COLORS.gold}` : `1px solid ${COLORS.border}`, background: sel ? COLORS.goldLight : COLORS.navyDark, color: sel ? COLORS.gold : COLORS.text }}>#{p.number||'—'} {(p.name||'').split(' ')[0]}</button>;
               })}
+              <button onClick={() => setEditPlayerId('UNK')} style={{ padding: '8px 10px', borderRadius: 8, fontSize: 13, fontWeight: 700, cursor: 'pointer', border: editPlayerId==='UNK' ? `2px solid ${COLORS.gold}` : '1px dashed #f97316', background: editPlayerId==='UNK' ? COLORS.goldLight : COLORS.navyDark, color: editPlayerId==='UNK' ? COLORS.gold : '#fb923c' }}>❓ Unknown</button>
               <button onClick={() => setEditPlayerId('OPP')} style={{ padding: '8px 10px', borderRadius: 8, fontSize: 13, fontWeight: 700, cursor: 'pointer', border: editPlayerId==='OPP' ? `2px solid ${COLORS.gold}` : `1px solid ${COLORS.border}`, background: editPlayerId==='OPP' ? COLORS.goldLight : COLORS.navyDark, color: editPlayerId==='OPP' ? COLORS.gold : COLORS.text }}>{oppAbbr}</button>
             </div>
 
@@ -1013,6 +1082,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
           <div style={{ background: COLORS.navyMid, color: COLORS.text, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: 20, width: 300 }}>
             <div style={{ fontWeight: 700, marginBottom: 10 }}>End this game?</div>
             <div style={{ fontSize: 13, color: COLORS.muted, marginBottom: 16 }}>This marks the game as final. Players on the court are credited through 0:00.</div>
+            {unknownCount > 0 && <div style={{ fontSize: 13, fontWeight: 800, color: '#fb923c', marginBottom: 14 }}>❓ {unknownCount} tag{unknownCount === 1 ? ' is' : 's are'} still Unknown. Assign them in the play log first so they count toward player stats.</div>}
             <button onClick={endGame} style={{ width: '100%', padding: 10, background: COLORS.red, color: COLORS.text, border: 'none', borderRadius: 8, fontWeight: 700, marginBottom: 8, cursor: 'pointer' }}>Yes, end game</button>
             <button onClick={() => setConfirmingEnd(false)} style={{ width: '100%', padding: 10, background: 'none', border: `1px solid ${COLORS.border}`, color: COLORS.text, borderRadius: 8, cursor: 'pointer' }}>Not yet</button>
           </div>
@@ -1024,8 +1094,8 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
           <BoxScoreReport
             team={team} teamName={teamName} logo={logo}
             opponent={opponent||{name:game.meta?.opponentName}}
-            players={players}
-            stats={viewStats(boxView)}
+            players={boxPlayers}
+            stats={boxStats}
             minutesLog={boxView === 'game' ? minutesLog : {}}
             checkInClock={boxView === 'game' ? checkInClock : {}}
             onCourt={boxView === 'game' ? onCourt : []}
@@ -1059,7 +1129,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
             <div style={{ color: COLORS.muted, marginBottom: 16, fontSize: 13 }}>Timeouts used: {ourAbbr.slice(0,4)} {toUsed('us')} · {oppAbbr.slice(0,4)} {toUsed('opp')}</div>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, marginBottom: 20 }}>
               <thead><tr style={{ background: COLORS.navy, color: COLORS.text }}><th style={{ padding: 6, textAlign: 'left' }}>Player</th><th style={{ padding: 6 }}>MIN</th><th style={{ padding: 6 }}>PTS</th><th style={{ padding: 6 }}>PF</th><th style={{ padding: 6 }}>EFF</th></tr></thead>
-              <tbody>{players.map(p => (<tr key={p.id} style={{ borderBottom: '1px solid #ddd' }}><td style={{ padding: 6 }}>#{p.number||'—'} {p.name}</td><td style={{ padding: 6, textAlign: 'center' }}>{fmtMin(liveMinutesFor(p.id))}</td><td style={{ padding: 6, textAlign: 'center' }}>{calcPts(statsFor(p.id))}</td><td style={{ padding: 6, textAlign: 'center' }}>{foulsFor(p.id)}</td><td style={{ padding: 6, textAlign: 'center', fontWeight: 700, color: calcEff(statsFor(p.id))>=0?COLORS.green:COLORS.red }}>{calcEff(statsFor(p.id))>=0?'+':''}{calcEff(statsFor(p.id))}</td></tr>))}</tbody>
+              <tbody>{[...players, ...(finalHasUnknown ? [{ id: 'UNK', number: '?', name: 'Unknown' }] : [])].map(p => (<tr key={p.id} style={{ borderBottom: '1px solid #ddd' }}><td style={{ padding: 6 }}>#{p.number||'—'} {p.name}</td><td style={{ padding: 6, textAlign: 'center' }}>{fmtMin(liveMinutesFor(p.id))}</td><td style={{ padding: 6, textAlign: 'center' }}>{calcPts(statsFor(p.id))}</td><td style={{ padding: 6, textAlign: 'center' }}>{foulsFor(p.id)}</td><td style={{ padding: 6, textAlign: 'center', fontWeight: 700, color: calcEff(statsFor(p.id))>=0?COLORS.green:COLORS.red }}>{calcEff(statsFor(p.id))>=0?'+':''}{calcEff(statsFor(p.id))}</td></tr>))}</tbody>
             </table>
             <CourtSVG shots={shotLog.filter(s=>s.playerId!=='OPP')} interactive={false} courtColor={court} laneColor={lane} />
           </div>
