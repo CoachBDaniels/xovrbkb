@@ -21,6 +21,26 @@ function isInsideArc(x, y) {
   return dist < 145;
 }
 
+// Minutes + seconds dropdowns (minutes count down from the period length)
+function ClockSelect({ minutes, seconds, periodMinutes, onChange, COLORS }) {
+  const maxMin = Math.max(periodMinutes || 0, minutes || 0);
+  const mins = Array.from({ length: maxMin + 1 }, (_, i) => maxMin - i);
+  const secs = Array.from({ length: 60 }, (_, i) => 59 - i);
+  const selStyle = { flex: 1, padding: '10px 4px', fontSize: 20, fontWeight: 800, textAlign: 'center', background: COLORS.navyDark, color: COLORS.text, border: `1px solid ${COLORS.border}`, borderRadius: 7 };
+  const atMax = minutes >= (periodMinutes || 0) && (periodMinutes || 0) > 0;
+  return (
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+      <select value={minutes} onChange={e => { const m = Number(e.target.value); onChange(m, (periodMinutes && m >= periodMinutes) ? 0 : seconds); }} style={selStyle}>
+        {mins.map(m => <option key={m} value={m}>{m}</option>)}
+      </select>
+      <span style={{ fontSize: 22, fontWeight: 800, color: COLORS.text }}>:</span>
+      <select value={atMax ? 0 : seconds} disabled={atMax} onChange={e => onChange(minutes, Number(e.target.value))} style={{ ...selStyle, opacity: atMax ? 0.5 : 1 }}>
+        {secs.map(s => <option key={s} value={s}>{String(s).padStart(2, '0')}</option>)}
+      </select>
+    </div>
+  );
+}
+
 function WorldCupScoreboard({ ourScore, oppScore, ourAbbr, oppAbbr, ourPrimary, oppPrimary, oppSecondary, logo, oppLogo, periodLabel, currentPeriod, gameFormat, clockMinutes, clockSeconds, onClockClick, isFinal, useFullName }) {
   return (
     <div style={{ display: 'flex', alignItems: 'center', borderRadius: 10, overflow: 'hidden', marginBottom: 8, height: useFullName ? 56 : 52, boxShadow: '0 2px 12px rgba(0,0,0,0.5)' }}>
@@ -314,9 +334,9 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   const [showSubs, setShowSubs] = useState(false);
   const [subOutIds, setSubOutIds] = useState([]);
   const [subInIds, setSubInIds] = useState([]);
-  const [showSubClockConfirm, setShowSubClockConfirm] = useState(false);
-  const [confirmMin, setConfirmMin] = useState(clockMinutes);
-  const [confirmSec, setConfirmSec] = useState(clockSeconds);
+  // Clock time the sub happens at (set in the Subs window before confirming)
+  const [subMin, setSubMin] = useState(clockMinutes);
+  const [subSec, setSubSec] = useState(clockSeconds);
   const [shotLog, setShotLog] = useState(game.shot_log || []);
   const [pendingShot, setPendingShot] = useState(null);
   const [confirmingEnd, setConfirmingEnd] = useState(false);
@@ -373,6 +393,9 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
 
   const statsFor = (id) => stats[id] || emptyPlayerStats();
   const foulsFor = (id) => (stats[id] && stats[id].PF) || 0;
+
+  // Length of the current period in minutes (regulation vs overtime)
+  const periodMinutes = currentPeriod > gameFormat.periods ? gameFormat.otMinutes : gameFormat.minutes;
 
   // Which foul-count group a period belongs to (depends on reset setting)
   const foulGroup = (p) => {
@@ -533,12 +556,18 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   };
 
   const endGame = async () => {
+    // Everyone still on the court is credited through 0:00 of the final period
+    const finalLog = { ...minutesLog };
+    (onCourt || []).forEach(pid => {
+      const startSec = checkInClock[pid];
+      if (startSec != null) finalLog[pid] = (finalLog[pid] || 0) + Math.max(0, startSec);
+    });
     const { error } = await supabase.from('games').update({
       player_stats: stats, shot_log: shotLog,
-      meta: { ...game.meta, ourScore: String(ourScore), theirScore: String(oppScore), currentPeriod, clockMinutes, clockSeconds, onCourt, checkInClock, minutesLog, actionHistory, timeoutLog, toAllot, foulBonusAt, foulReset },
+      meta: { ...game.meta, ourScore: String(ourScore), theirScore: String(oppScore), currentPeriod, clockMinutes, clockSeconds, onCourt, checkInClock: {}, minutesLog: finalLog, actionHistory, timeoutLog, toAllot, foulBonusAt, foulReset },
       game_format: gameFormat, is_final: true, updated_at: new Date().toISOString(),
     }).eq('id', game.id);
-    if (!error) { setConfirmingEnd(false); setShowReport(true); } else alert('Error saving: ' + error.message);
+    if (!error) { setMinutesLog(finalLog); setCheckInClock({}); setConfirmingEnd(false); setShowReport(true); } else alert('Error saving: ' + error.message);
   };
 
   const clockTotalSeconds = clockMinutes * 60 + clockSeconds;
@@ -547,6 +576,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
     setCheckInClock(prev => { const next = {...prev}; ids.forEach(pid => { next[pid] = ts; }); return next; });
   };
   const startWithLineup = (ids) => { setOnCourt(ids); checkInLineup(ids, clockMinutes*60+clockSeconds); };
+  // Credit everyone on the court with the time since they checked in, up to atSeconds on the clock
   const bankMinutes = (atSeconds) => {
     setMinutesLog(prevLog => {
       const next = {...prevLog};
@@ -554,22 +584,31 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
       return next;
     });
   };
-  const openSubs = () => { setShowSubs(true); setSubOutIds([]); setSubInIds([]); };
+  const openSubs = () => { setShowSubs(true); setSubOutIds([]); setSubInIds([]); setSubMin(clockMinutes); setSubSec(clockSeconds); };
   const toggleSubOut = (pid) => setSubOutIds(prev => prev.includes(pid) ? prev.filter(x=>x!==pid) : [...prev,pid]);
   const toggleSubIn = (pid) => setSubInIds(prev => prev.includes(pid) ? prev.filter(x=>x!==pid) : [...prev,pid]);
   const confirmSub = () => {
     if (subOutIds.length===0 || subOutIds.length!==subInIds.length) return;
-    setMinutesLog(prev => { const next={...prev}; subOutIds.forEach(pid => { const elapsed=Math.max(0,(checkInClock[pid]||clockTotalSeconds)-clockTotalSeconds); next[pid]=(next[pid]||0)+elapsed; }); return next; });
-    setCheckInClock(prev => { const next={...prev}; subOutIds.forEach(pid=>{delete next[pid];}); subInIds.forEach(pid=>{next[pid]=clockTotalSeconds;}); return next; });
+    // The sub happens at the clock time picked in the Subs window
+    const ts = subMin * 60 + subSec;
+    setMinutesLog(prev => {
+      const next = {...prev};
+      subOutIds.forEach(pid => {
+        const startSec = checkInClock[pid];
+        const elapsed = startSec != null ? Math.max(0, startSec - ts) : 0;
+        next[pid] = (next[pid]||0) + elapsed;
+      });
+      return next;
+    });
+    setCheckInClock(prev => { const next={...prev}; subOutIds.forEach(pid=>{delete next[pid];}); subInIds.forEach(pid=>{next[pid]=ts;}); return next; });
     setOnCourt(prev => [...prev.filter(pid=>!subOutIds.includes(pid)),...subInIds]);
+    setClockMinutes(subMin); setClockSeconds(subSec);
     setSubOutIds([]); setSubInIds([]); setShowSubs(false);
-    setConfirmMin(clockMinutes); setConfirmSec(clockSeconds); setShowSubClockConfirm(true);
   };
-  const applySubClockConfirm = () => { setClockMinutes(confirmMin); setClockSeconds(confirmSec); setShowSubClockConfirm(false); };
   const openClockEdit = () => { setEditMin(clockMinutes); setEditSec(clockSeconds); setEditingClock(true); };
   const saveClockEdit = () => { setClockMinutes(editMin); setClockSeconds(editSec); setEditingClock(false); };
   const advancePeriod = () => {
-    bankMinutes(clockTotalSeconds);
+    bankMinutes(0); // the period ran to 0:00
     const isOT = currentPeriod >= gameFormat.periods;
     const newMinutes = isOT ? gameFormat.otMinutes : gameFormat.minutes;
     setCurrentPeriod(p=>p+1); setClockMinutes(newMinutes); setClockSeconds(0);
@@ -578,7 +617,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   // Jump directly to any period (including back to Q1)
   const goToPeriod = (n) => {
     if (n === currentPeriod) return;
-    bankMinutes(clockTotalSeconds);
+    bankMinutes(n > currentPeriod ? 0 : clockTotalSeconds);
     const mins = n > gameFormat.periods ? gameFormat.otMinutes : gameFormat.minutes;
     setCurrentPeriod(n); setClockMinutes(mins); setClockSeconds(0);
     checkInLineup(onCourt||[], mins*60); setEditingClock(false);
@@ -749,10 +788,8 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: 16 }}>
           <div style={{ background: COLORS.navyMid, color: COLORS.text, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: 20, width: '100%', maxWidth: 320, maxHeight: '85vh', overflowY: 'auto' }}>
             <div style={{ fontWeight: 700, marginBottom: 10 }}>Set Clock - {gameFormat.periodLabel} {currentPeriod}</div>
-            <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
-              <input type="number" value={editMin} onChange={e => setEditMin(Math.max(0,parseInt(e.target.value)||0))} style={{ width: 70, padding: 10, fontSize: 18, textAlign: 'center', background: COLORS.navyDark, color: COLORS.text, border: `1px solid ${COLORS.border}`, borderRadius: 7 }} />
-              <span style={{ fontSize: 18, alignSelf: 'center', color: COLORS.text }}>:</span>
-              <input type="number" value={editSec} onChange={e => setEditSec(Math.max(0,Math.min(59,parseInt(e.target.value)||0)))} style={{ width: 70, padding: 10, fontSize: 18, textAlign: 'center', background: COLORS.navyDark, color: COLORS.text, border: `1px solid ${COLORS.border}`, borderRadius: 7 }} />
+            <div style={{ marginBottom: 14 }}>
+              <ClockSelect minutes={editMin} seconds={editSec} periodMinutes={periodMinutes} onChange={(m, s) => { setEditMin(m); setEditSec(s); }} COLORS={COLORS} />
             </div>
             <button onClick={saveClockEdit} style={{ width: '100%', padding: 10, background: COLORS.gold, color: COLORS.textDark, border: 'none', borderRadius: 8, fontWeight: 700, marginBottom: 8, cursor: 'pointer' }}>Save Clock Time</button>
             <button onClick={advancePeriod} style={{ width: '100%', padding: 10, background: COLORS.greenBg, color: COLORS.green, border: `1px solid ${COLORS.green}`, borderRadius: 8, fontWeight: 700, marginBottom: 8, cursor: 'pointer' }}>End {gameFormat.periodLabel} {currentPeriod} → Start {currentPeriod >= gameFormat.periods ? 'OT' : gameFormat.periodLabel+' '+(currentPeriod+1)}</button>
@@ -949,9 +986,13 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
       })()}
 
       {showSubs && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}>
-          <div style={{ background: COLORS.navyMid, color: COLORS.text, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: 20, width: 320, maxHeight: '80vh', overflowY: 'auto' }}>
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: 12 }}>
+          <div style={{ background: COLORS.navyMid, color: COLORS.text, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: 20, width: '100%', maxWidth: 340, maxHeight: '88vh', overflowY: 'auto' }}>
             <div style={{ fontWeight: 700, marginBottom: 10 }}>Substitutions</div>
+            <div style={{ fontSize: 11, color: COLORS.gold, fontWeight: 800, marginBottom: 6, textTransform: 'uppercase' }}>Clock right now ({gameFormat.periodLabel} {currentPeriod})</div>
+            <div style={{ marginBottom: 14 }}>
+              <ClockSelect minutes={subMin} seconds={subSec} periodMinutes={periodMinutes} onChange={(m, s) => { setSubMin(m); setSubSec(s); }} COLORS={COLORS} />
+            </div>
             <div style={{ fontSize: 12, color: COLORS.muted, marginBottom: 6 }}>Sub OUT ({subOutIds.length} selected):</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
               {courtPlayers.map(p => <button key={p.id} onClick={() => toggleSubOut(p.id)} style={{ padding: '8px 10px', borderRadius: 8, border: subOutIds.includes(p.id)?`2px solid ${COLORS.red}`:`1px solid ${COLORS.border}`, background: subOutIds.includes(p.id)?COLORS.redBg:COLORS.navyDark, color: COLORS.text, cursor: 'pointer' }}>#{p.number||'—'} {p.name}{foulsFor(p.id) > 0 ? ` · PF ${foulsFor(p.id)}` : ''}</button>)}
@@ -961,22 +1002,8 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
               {players.filter(p=>!onCourt.includes(p.id)).map(p => <button key={p.id} onClick={() => toggleSubIn(p.id)} style={{ padding: '8px 10px', borderRadius: 8, border: subInIds.includes(p.id)?`2px solid ${COLORS.green}`:`1px solid ${COLORS.border}`, background: subInIds.includes(p.id)?COLORS.greenBg:COLORS.navyDark, color: COLORS.text, cursor: 'pointer' }}>#{p.number||'—'} {p.name}{foulsFor(p.id) > 0 ? ` · PF ${foulsFor(p.id)}` : ''}</button>)}
             </div>
             {subOutIds.length!==subInIds.length && (subOutIds.length>0||subInIds.length>0) && <div style={{ fontSize: 12, color: COLORS.gold, marginBottom: 10, textAlign: 'center' }}>Select the same number on each side</div>}
-            <button onClick={confirmSub} disabled={subOutIds.length===0||subOutIds.length!==subInIds.length} style={{ width: '100%', padding: 10, background: (subOutIds.length>0&&subOutIds.length===subInIds.length)?COLORS.gold:COLORS.navyDark, color: (subOutIds.length>0&&subOutIds.length===subInIds.length)?COLORS.textDark:COLORS.muted, border: 'none', borderRadius: 8, fontWeight: 700, marginBottom: 8, cursor: 'pointer' }}>Confirm Sub</button>
+            <button onClick={confirmSub} disabled={subOutIds.length===0||subOutIds.length!==subInIds.length} style={{ width: '100%', padding: 10, background: (subOutIds.length>0&&subOutIds.length===subInIds.length)?COLORS.gold:COLORS.navyDark, color: (subOutIds.length>0&&subOutIds.length===subInIds.length)?COLORS.textDark:COLORS.muted, border: 'none', borderRadius: 8, fontWeight: 700, marginBottom: 8, cursor: 'pointer' }}>Confirm Sub at {subMin}:{String(subSec).padStart(2,'0')}</button>
             <button onClick={() => setShowSubs(false)} style={{ width: '100%', padding: 10, background: 'none', border: `1px solid ${COLORS.border}`, color: COLORS.text, borderRadius: 8, cursor: 'pointer' }}>Done</button>
-          </div>
-        </div>
-      )}
-
-      {showSubClockConfirm && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}>
-          <div style={{ background: COLORS.navyMid, color: COLORS.text, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: 20, width: 280 }}>
-            <div style={{ fontWeight: 700, marginBottom: 10 }}>What does the clock show right now?</div>
-            <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
-              <input type="number" value={confirmMin} onChange={e => setConfirmMin(Math.max(0,parseInt(e.target.value)||0))} style={{ width: 70, padding: 10, fontSize: 18, textAlign: 'center', background: COLORS.navyDark, color: COLORS.text, border: `1px solid ${COLORS.border}`, borderRadius: 7 }} />
-              <span style={{ fontSize: 18, alignSelf: 'center' }}>:</span>
-              <input type="number" value={confirmSec} onChange={e => setConfirmSec(Math.max(0,Math.min(59,parseInt(e.target.value)||0)))} style={{ width: 70, padding: 10, fontSize: 18, textAlign: 'center', background: COLORS.navyDark, color: COLORS.text, border: `1px solid ${COLORS.border}`, borderRadius: 7 }} />
-            </div>
-            <button onClick={applySubClockConfirm} style={{ width: '100%', padding: 10, background: COLORS.gold, color: COLORS.textDark, border: 'none', borderRadius: 8, fontWeight: 700, cursor: 'pointer' }}>Confirm</button>
           </div>
         </div>
       )}
@@ -985,7 +1012,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}>
           <div style={{ background: COLORS.navyMid, color: COLORS.text, border: `1px solid ${COLORS.border}`, borderRadius: 12, padding: 20, width: 300 }}>
             <div style={{ fontWeight: 700, marginBottom: 10 }}>End this game?</div>
-            <div style={{ fontSize: 13, color: COLORS.muted, marginBottom: 16 }}>This marks the game as final.</div>
+            <div style={{ fontSize: 13, color: COLORS.muted, marginBottom: 16 }}>This marks the game as final. Players on the court are credited through 0:00.</div>
             <button onClick={endGame} style={{ width: '100%', padding: 10, background: COLORS.red, color: COLORS.text, border: 'none', borderRadius: 8, fontWeight: 700, marginBottom: 8, cursor: 'pointer' }}>Yes, end game</button>
             <button onClick={() => setConfirmingEnd(false)} style={{ width: '100%', padding: 10, background: 'none', border: `1px solid ${COLORS.border}`, color: COLORS.text, borderRadius: 8, cursor: 'pointer' }}>Not yet</button>
           </div>
