@@ -263,7 +263,7 @@ export function BoxScoreReport(props) {
   );
 }
 
-function BoxScoreReportInner({ team, teamName, logo, opponent, players, stats, minutesLog, checkInClock, onCourt, clockTotalSeconds, shotLog, court, lane, onClose }) {
+function BoxScoreReportInner({ team, teamName, logo, opponent, players, stats, minutesLog, checkInClock, onCourt, clockTotalSeconds, shotLog, court, lane, onClose, onPossessions }) {
   // Print from a separate window so the live game page is never touched
   const handlePrint = () => {
     const el = document.getElementById('box-score-printable');
@@ -332,6 +332,7 @@ function BoxScoreReportInner({ team, teamName, logo, opponent, players, stats, m
       `}</style>
       <div id="box-score-no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', background: '#0d1b2e', borderBottom: '1px solid #243d6b', flexShrink: 0 }}>
         <button onClick={onClose} style={{ background: 'transparent', border: 'none', color: '#e8edf5', fontSize: 14, fontWeight: 700, cursor: 'pointer', padding: 6 }}>✕ Close</button>
+        {onPossessions && <button onClick={onPossessions} style={{ background: 'transparent', border: '1px solid #c8a84b', color: '#c8a84b', fontWeight: 800, fontSize: 13, padding: '8px 12px', borderRadius: 8, cursor: 'pointer' }}>📈 Possessions</button>}
         <button onClick={handlePrint} style={{ background: '#c8a84b', border: 'none', color: '#0d1b2e', fontWeight: 800, fontSize: 13, padding: '8px 16px', borderRadius: 8, cursor: 'pointer' }}>🖨 Print / Save as PDF</button>
       </div>
       <div style={{ flex: 1, overflow: 'auto', background: '#fff', padding: '24px 16px' }}>
@@ -918,6 +919,7 @@ export function FinishedGameView({ team, game, onBack }) {
           court={court}
           lane={lane}
           onClose={onBack}
+          onPossessions={() => setShowPoss(true)}
         />
       )}
       {showPoss && (
