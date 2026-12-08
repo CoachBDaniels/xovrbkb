@@ -814,12 +814,15 @@ export function PossessionsReport({ game, players, opponent, teamName, onClose }
                         <th style={th}>PPP</th>
                         <th style={th}>Our Stops</th>
                         <th style={th}>Our Kills</th>
+                        <th style={th}>{oppAbbr.slice(0,4)} Stops</th>
+                        <th style={th}>{oppAbbr.slice(0,4)} Kills</th>
                       </tr></thead>
                       <tbody>
                         {boxViewOptions.map(o => {
                           const a = possAgg(o.key, 'us');
                           const b = possAgg(o.key, 'opp');
                           const sg = stopAgg(o.key, 'opp');
+                          const sg2 = stopAgg(o.key, 'us');
                           const isSum = o.key === 'h1' || o.key === 'h2' || o.key === 'game';
                           return (
                             <tr key={o.key} style={{ background: isSum ? '#f0f4fa' : 'transparent', fontWeight: isSum ? 800 : 500 }}>
@@ -832,6 +835,8 @@ export function PossessionsReport({ game, players, opponent, teamName, onClose }
                               <td style={{ ...td, fontWeight: 800, color: '#1a3a6b' }}>{possPpp(b)}</td>
                               <td style={td}>{sg.stops}/{sg.poss}</td>
                               <td style={{ ...td, fontWeight: 800, color: sg.kills > 0 ? '#16a34a' : '#1a1a1a' }}>{sg.kills}</td>
+                              <td style={td}>{sg2.stops}/{sg2.poss}</td>
+                              <td style={{ ...td, fontWeight: 800, color: sg2.kills > 0 ? '#dc2626' : '#1a1a1a' }}>{sg2.kills}</td>
                             </tr>
                           );
                         })}
