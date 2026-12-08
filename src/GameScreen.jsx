@@ -88,7 +88,7 @@ function computeStops(recs, offSide) {
   return recs.filter(r => r.side === offSide).map(r => {
     const stop = r.pts === 0;
     run = stop ? run + 1 : 0;
-    return { period: r.period, stop, kill: stop && run > 0 && run % 3 === 0 };
+    return { period: r.period, stop, kill: stop && run > 0 && run % 3 === 0, lineup: r.lineup || null };
   });
 }
 
@@ -431,6 +431,9 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   // Snapshots taken before each sub / period change so UNDO can rewind them with the tags
   const [timeline, setTimeline] = useState(game.meta?.timeline || []);
   const [resetArmed, setResetArmed] = useState(false);
+  // Each tag remembers which five were on the floor (stored as an index into this small book)
+  const [lineupBook, setLineupBook] = useState(game.meta?.lineupBook || []);
+  const lineupBookRef = useRef(game.meta?.lineupBook || []);
   const [showPoss, setShowPoss] = useState(false);
   const [possView, setPossView] = useState('game');
   // Team fouls: bonus (2 shots) starts on this foul number; reset by quarter/half/game
@@ -518,9 +521,22 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   };
   const viewShotLog = (view) => view === 'game' ? shotLog : shotLog.filter(sh => periodInView(sh.period || 1, view));
 
+  const lineupIndex = (ids) => {
+    const sorted = [...ids].sort();
+    const k = sorted.join('|');
+    let idx = lineupBookRef.current.findIndex(b => b.join('|') === k);
+    if (idx < 0) {
+      lineupBookRef.current = [...lineupBookRef.current, sorted];
+      idx = lineupBookRef.current.length - 1;
+      setLineupBook(lineupBookRef.current);
+    }
+    return idx;
+  };
+
   const commitStatOnly = (playerId, key, loggedShot, sid) => {
+    const lu = onCourt ? lineupIndex(onCourt) : null;
     setStats(prev => adjustStat(prev, playerId, key, 1));
-    setActionHistory(prev => [...prev, { playerId, key, loggedShot: !!loggedShot, sid: sid || null, period: currentPeriod, min: clockMinutes, sec: clockSeconds }]);
+    setActionHistory(prev => [...prev, { playerId, key, loggedShot: !!loggedShot, sid: sid || null, period: currentPeriod, min: clockMinutes, sec: clockSeconds, lu }]);
   };
 
   const tagStat = (playerId, key) => {
@@ -666,19 +682,19 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
     autoSaveTimer.current = setTimeout(() => {
       supabase.from('games').update({
         player_stats: stats, shot_log: shotLog,
-        meta: { ...game.meta, ourScore: String(ourScore), theirScore: String(oppScore), currentPeriod, clockMinutes, clockSeconds, onCourt, checkInClock, minutesLog, actionHistory, timeline, timeoutLog, toAllot, foulBonusAt, foulReset },
+        meta: { ...game.meta, ourScore: String(ourScore), theirScore: String(oppScore), currentPeriod, clockMinutes, clockSeconds, onCourt, checkInClock, minutesLog, actionHistory, timeline, lineupBook, timeoutLog, toAllot, foulBonusAt, foulReset },
         game_format: gameFormat, updated_at: new Date().toISOString(),
       }).eq('id', game.id).then(({ error }) => { if (error) console.error('Auto-save failed:', error.message); });
     }, 800);
     return () => { if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current); };
-  }, [stats, shotLog, onCourt, checkInClock, minutesLog, currentPeriod, clockMinutes, clockSeconds, gameFormat, actionHistory, timeline, timeoutLog, toAllot, foulBonusAt, foulReset]);
+  }, [stats, shotLog, onCourt, checkInClock, minutesLog, currentPeriod, clockMinutes, clockSeconds, gameFormat, actionHistory, timeline, lineupBook, timeoutLog, toAllot, foulBonusAt, foulReset]);
 
   useEffect(() => { if (playLogRef.current) playLogRef.current.scrollTop = playLogRef.current.scrollHeight; }, [actionHistory, logExpanded]);
 
   const saveGame = async () => {
     const { error } = await supabase.from('games').update({
       player_stats: stats, shot_log: shotLog,
-      meta: { ...game.meta, ourScore: String(ourScore), theirScore: String(oppScore), currentPeriod, clockMinutes, clockSeconds, onCourt, checkInClock, minutesLog, actionHistory, timeline, timeoutLog, toAllot, foulBonusAt, foulReset },
+      meta: { ...game.meta, ourScore: String(ourScore), theirScore: String(oppScore), currentPeriod, clockMinutes, clockSeconds, onCourt, checkInClock, minutesLog, actionHistory, timeline, lineupBook, timeoutLog, toAllot, foulBonusAt, foulReset },
       game_format: gameFormat, updated_at: new Date().toISOString(),
     }).eq('id', game.id);
     if (!error) onSaved(); else alert('Error saving: ' + error.message);
@@ -693,7 +709,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
     });
     const { error } = await supabase.from('games').update({
       player_stats: stats, shot_log: shotLog,
-      meta: { ...game.meta, ourScore: String(ourScore), theirScore: String(oppScore), currentPeriod, clockMinutes, clockSeconds, onCourt, checkInClock: {}, minutesLog: finalLog, actionHistory, timeline, timeoutLog, toAllot, foulBonusAt, foulReset },
+      meta: { ...game.meta, ourScore: String(ourScore), theirScore: String(oppScore), currentPeriod, clockMinutes, clockSeconds, onCourt, checkInClock: {}, minutesLog: finalLog, actionHistory, timeline, lineupBook, timeoutLog, toAllot, foulBonusAt, foulReset },
       game_format: gameFormat, is_final: true, updated_at: new Date().toISOString(),
     }).eq('id', game.id);
     if (!error) { setMinutesLog(finalLog); setCheckInClock({}); setConfirmingEnd(false); setShowReport(true); } else alert('Error saving: ' + error.message);
@@ -823,7 +839,33 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   const finalHasUnknown = Object.values(stats.UNK || {}).some(v => v > 0);
 
   // Possessions (built from the play log)
-  const possRecs = computePossessions(actionHistory);
+  // Which five of ours were on the floor for the tag at index i
+  const lineupAt = (i) => {
+    const a = actionHistory[i];
+    if (a && a.lu != null && lineupBook[a.lu]) return lineupBook[a.lu];
+    if (timeline.length > 0) {
+      const ev = timeline.find(t => t.at > i);
+      if (ev && ev.onCourt) return ev.onCourt;
+      return onCourt || null;
+    }
+    return null;
+  };
+  const possRecs = computePossessions(actionHistory).map(r => ({ ...r, lineup: lineupAt(r.idx) }));
+  const lineupKey = (ids) => [...ids].sort().join('|');
+  const lineupRows = (view) => {
+    const map = {};
+    const get = (ids) => { const k = lineupKey(ids); if (!map[k]) map[k] = { ids: [...ids].sort(), offPoss: 0, offPts: 0, defPoss: 0, defPts: 0, killsFor: 0, killsAgainst: 0 }; return map[k]; };
+    possRecs.forEach(r => {
+      if (!r.lineup || !periodInView(r.period, view)) return;
+      const m = get(r.lineup);
+      if (r.side === 'us') { m.offPoss += 1; m.offPts += r.pts; } else { m.defPoss += 1; m.defPts += r.pts; }
+    });
+    // a kill is credited to the five on the floor when the third stop happens
+    computeStops(possRecs, 'opp').forEach(x => { if (x.kill && x.lineup && periodInView(x.period, view)) get(x.lineup).killsFor += 1; });
+    computeStops(possRecs, 'us').forEach(x => { if (x.kill && x.lineup && periodInView(x.period, view)) get(x.lineup).killsAgainst += 1; });
+    return Object.values(map).sort((a, b) => (b.offPoss + b.defPoss) - (a.offPoss + a.defPoss));
+  };
+  const noLineupCount = possRecs.filter(r => !r.lineup && periodInView(r.period, possView)).length;
   const possAgg = (view, sd) => {
     const r = possRecs.filter(x => x.side === sd && periodInView(x.period, view));
     const o = { poss: r.length, pts: 0, score: 0, miss: 0, foul: 0, turnover: 0 };
@@ -1354,6 +1396,59 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
                     </table>
                   </div>
                   {possView === 'game' && (() => { const cur = stopAgg('game', 'opp').current; return cur > 0 ? <div style={{ marginTop: 6, fontSize: 12, fontWeight: 800, color: cur >= 3 ? '#16a34a' : '#1a3a6b' }}>Current streak: {cur} stop{cur === 1 ? '' : 's'} in a row{cur >= 3 ? ' 🔥' : ''}</div> : null; })()}
+
+                  <div style={{ marginTop: 18, fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: '#1a3a6b', marginBottom: 6 }}>Lineups</div>
+                  {(() => {
+                    const rows = lineupRows(possView);
+                    if (rows.length === 0) return <div style={{ fontSize: 12, color: '#666' }}>No lineup data yet. Lineups are recorded as tags are entered (tags made before this update do not have one).</div>;
+                    const numOf = (id) => { const pl = players.find(x => x.id === id); return pl ? (pl.number || '—') : '?'; };
+                    const nameOf = (id) => { const pl = players.find(x => x.id === id); return pl ? (pl.name || '').split(' ')[0] : '?'; };
+                    return (
+                      <>
+                        <div style={{ overflowX: 'auto' }}>
+                          <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                            <thead><tr>
+                              <th style={{ ...th, textAlign: 'left' }}>Lineup</th>
+                              <th style={th}>Off Poss</th>
+                              <th style={th}>Off PPP</th>
+                              <th style={th}>Def Poss</th>
+                              <th style={th}>Opp PPP</th>
+                              <th style={th}>Net</th>
+                              <th style={th}>Kills For</th>
+                              <th style={th}>Kills Against</th>
+                            </tr></thead>
+                            <tbody>
+                              {rows.map((m, ri) => {
+                                const offP = m.offPoss > 0 ? m.offPts / m.offPoss : null;
+                                const defP = m.defPoss > 0 ? m.defPts / m.defPoss : null;
+                                const net = (offP != null && defP != null) ? offP - defP : null;
+                                const nums = [...m.ids].sort((a, b) => (parseInt(numOf(a), 10) || 0) - (parseInt(numOf(b), 10) || 0));
+                                return (
+                                  <tr key={ri} style={{ background: ri % 2 === 1 ? '#f0f4fa' : 'transparent' }}>
+                                    <td style={{ ...td, textAlign: 'left', minWidth: 130 }}>
+                                      <div style={{ fontWeight: 800 }}>{nums.map(numOf).join(' · ')}</div>
+                                      <div style={{ fontSize: 10, color: '#666' }}>{nums.map(nameOf).join(', ')}</div>
+                                    </td>
+                                    <td style={td}>{m.offPoss}</td>
+                                    <td style={{ ...td, fontWeight: 800, color: '#1a3a6b' }}>{offP != null ? offP.toFixed(2) : '—'}</td>
+                                    <td style={td}>{m.defPoss}</td>
+                                    <td style={{ ...td, fontWeight: 800, color: '#1a3a6b' }}>{defP != null ? defP.toFixed(2) : '—'}</td>
+                                    <td style={{ ...td, fontWeight: 900, color: net == null ? '#1a1a1a' : (net >= 0 ? '#16a34a' : '#dc2626') }}>{net == null ? '—' : (net >= 0 ? '+' : '') + net.toFixed(2)}</td>
+                                    <td style={{ ...td, fontWeight: 800, color: m.killsFor > 0 ? '#16a34a' : '#1a1a1a' }}>{m.killsFor}</td>
+                                    <td style={{ ...td, fontWeight: 800, color: m.killsAgainst > 0 ? '#dc2626' : '#1a1a1a' }}>{m.killsAgainst}</td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div style={{ marginTop: 6, fontSize: 11, color: '#666' }}>
+                          Off = our possessions with that five on the floor. Def = the opponent's possessions. Net = Off PPP minus Opp PPP. Kills are credited to the five on the floor for the third stop. Small samples swing a lot.
+                          {noLineupCount > 0 && <span style={{ color: '#b45309' }}> {noLineupCount} possession{noLineupCount === 1 ? '' : 's'} had no lineup recorded.</span>}
+                        </div>
+                      </>
+                    );
+                  })()}
 
                   <div style={{ marginTop: 18, fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: '#1a3a6b', marginBottom: 6 }}>By period</div>
                   <div style={{ overflowX: 'auto' }}>
