@@ -81,6 +81,17 @@ function computePossessions(actions) {
   return recs;
 }
 
+// A "stop" is a possession by offSide that ends with no points. Three stops in a row (the other
+// team's possessions in between do not matter) is a "kill". Returns one entry per possession.
+function computeStops(recs, offSide) {
+  let run = 0;
+  return recs.filter(r => r.side === offSide).map(r => {
+    const stop = r.pts === 0;
+    run = stop ? run + 1 : 0;
+    return { period: r.period, stop, kill: stop && run > 0 && run % 3 === 0 };
+  });
+}
+
 // Minutes + seconds dropdowns (minutes count down from the period length)
 function ClockSelect({ minutes, seconds, periodMinutes, onChange, COLORS }) {
   const maxMin = Math.max(periodMinutes || 0, minutes || 0);
@@ -819,6 +830,14 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
     r.forEach(x => { o.pts += x.pts; o[x.result] += 1; });
     return o;
   };
+  // Stops and kills against offSide's possessions (the defense is the other team)
+  const stopAgg = (view, offSide) => {
+    const all = computeStops(possRecs, offSide);
+    const inView = all.filter(x => periodInView(x.period, view));
+    let run = 0, best = 0;
+    inView.forEach(x => { run = x.stop ? run + 1 : 0; if (run > best) best = run; });
+    return { poss: inView.length, stops: inView.filter(x => x.stop).length, kills: inView.filter(x => x.kill).length, best, current: run };
+  };
   const possPpp = (o) => (o.poss > 0 ? (o.pts / o.poss).toFixed(2) : '—');
   const possCell = (n, total) => (total > 0 ? `${n} (${Math.round((n / total) * 100)}%)` : '0');
   // Formula estimate as a cross-check: FGA + 0.44 x FTA + TO - OREB
@@ -1311,6 +1330,31 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
                     {mismatch && <div style={{ color: '#b45309', marginTop: 4 }}>Note: possession points ({us.pts}-{op.pts}) differ from the score ({ourScore}-{oppScore}). Some tags may be missing or an unusual sequence was counted differently.</div>}
                   </div>
 
+                  <div style={{ marginTop: 18, fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: '#1a3a6b', marginBottom: 6 }}>Stops &amp; kills</div>
+                  <div style={{ overflowX: 'auto' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                      <thead><tr>
+                        <th style={{ ...th, textAlign: 'left' }}>Defense</th>
+                        <th style={th}>Stops</th>
+                        <th style={th}>Stop %</th>
+                        <th style={th}>Kills</th>
+                        <th style={th}>Best streak</th>
+                      </tr></thead>
+                      <tbody>
+                        {[[`${ourAbbr.slice(0,4)} defense`, stopAgg(possView, 'opp'), false], [`${oppAbbr.slice(0,4)} defense`, stopAgg(possView, 'us'), true]].map(([label, g, shade]) => (
+                          <tr key={label} style={{ background: shade ? '#f0f4fa' : 'transparent' }}>
+                            <td style={{ ...td, textAlign: 'left', fontWeight: 700 }}>{label}</td>
+                            <td style={td}>{g.stops} of {g.poss}</td>
+                            <td style={{ ...td, fontWeight: 900, color: '#1a3a6b' }}>{g.poss > 0 ? Math.round((g.stops / g.poss) * 100) + '%' : '—'}</td>
+                            <td style={{ ...td, fontWeight: 900, color: g.kills > 0 ? '#16a34a' : '#1a1a1a' }}>{g.kills}</td>
+                            <td style={td}>{g.best}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {possView === 'game' && (() => { const cur = stopAgg('game', 'opp').current; return cur > 0 ? <div style={{ marginTop: 6, fontSize: 12, fontWeight: 800, color: cur >= 3 ? '#16a34a' : '#1a3a6b' }}>Current streak: {cur} stop{cur === 1 ? '' : 's'} in a row{cur >= 3 ? ' 🔥' : ''}</div> : null; })()}
+
                   <div style={{ marginTop: 18, fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: '#1a3a6b', marginBottom: 6 }}>By period</div>
                   <div style={{ overflowX: 'auto' }}>
                     <table style={{ width: '100%', borderCollapse: 'collapse' }}>
@@ -1322,11 +1366,14 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
                         <th style={th}>{oppAbbr.slice(0,4)} Poss</th>
                         <th style={th}>Pts</th>
                         <th style={th}>PPP</th>
+                        <th style={th}>Our Stops</th>
+                        <th style={th}>Our Kills</th>
                       </tr></thead>
                       <tbody>
                         {boxViewOptions.map(o => {
                           const a = possAgg(o.key, 'us');
                           const b = possAgg(o.key, 'opp');
+                          const sg = stopAgg(o.key, 'opp');
                           const isSum = o.key === 'h1' || o.key === 'h2' || o.key === 'game';
                           return (
                             <tr key={o.key} style={{ background: isSum ? '#f0f4fa' : 'transparent', fontWeight: isSum ? 800 : 500 }}>
@@ -1337,6 +1384,8 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
                               <td style={td}>{b.poss}</td>
                               <td style={td}>{b.pts}</td>
                               <td style={{ ...td, fontWeight: 800, color: '#1a3a6b' }}>{possPpp(b)}</td>
+                              <td style={td}>{sg.stops}/{sg.poss}</td>
+                              <td style={{ ...td, fontWeight: 800, color: sg.kills > 0 ? '#16a34a' : '#1a1a1a' }}>{sg.kills}</td>
                             </tr>
                           );
                         })}
@@ -1346,7 +1395,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
 
                   <div style={{ marginTop: 16, padding: 12, background: '#f0f4fa', borderRadius: 8, borderLeft: '4px solid #c8a84b', fontSize: 11, lineHeight: 1.5 }}>
                     <div style={{ fontWeight: 800, color: '#1a3a6b', marginBottom: 4 }}>How possessions are counted</div>
-                    A possession ends on a made shot (Score), a miss that the shooting team does not rebound (Miss), a free-throw trip (Foul), or a turnover or steal (TO). Offensive rebounds keep the same possession alive. Counts come from your tags, so tag rebounds and turnovers for the best accuracy. PPP = points per possession.
+                    A possession ends on a made shot (Score), a miss that the shooting team does not rebound (Miss), a free-throw trip (Foul), or a turnover or steal (TO). Offensive rebounds keep the same possession alive. Counts come from your tags, so tag rebounds and turnovers for the best accuracy. PPP = points per possession. A stop is an opponent possession that ends with no points (miss, turnover, or a foul trip where they miss every free throw). Three stops in a row is a kill, even if we score or miss in between; a kill is credited to the quarter where the third stop happened.
                   </div>
                 </div>
               </div>
