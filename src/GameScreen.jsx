@@ -111,14 +111,21 @@ function MiniCourtTappable({ courtColor, laneColor, onTap, pendingShot, onConfir
     const rect = svg.getBoundingClientRect();
     const clientX = (e.touches && e.touches.length > 0) ? e.touches[0].clientX : e.clientX;
     const clientY = (e.touches && e.touches.length > 0) ? e.touches[0].clientY : e.clientY;
-    return { x: ((clientX - rect.left) / rect.width) * 100, y: ((clientY - rect.top) / rect.height) * 100, px: clientX - rect.left, py: clientY - rect.top, rectW: rect.width, rectH: rect.height };
+    // The court is drawn centered inside the box at its natural proportions
+    const scale = Math.min(rect.width / 300, rect.height / 260);
+    const drawW = 300 * scale, drawH = 260 * scale;
+    const offX = (rect.width - drawW) / 2, offY = (rect.height - drawH) / 2;
+    const px = clientX - rect.left, py = clientY - rect.top;
+    const x = ((px - offX) / drawW) * 100, y = ((py - offY) / drawH) * 100;
+    if (x < 0 || x > 100 || y < 0 || y > 100) return null;
+    return { x, y, px, py, rectW: rect.width, rectH: rect.height };
   };
   const handleClick = (e) => { if (pendingShot) return; const c = getCoords(e); if (!c) return; onTap(c.x, c.y, c.px, c.py, c.rectW, c.rectH); };
   const handleTouch = (e) => { e.preventDefault(); if (pendingShot) return; const c = getCoords(e); if (!c) return; onTap(c.x, c.y, c.px, c.py, c.rectW, c.rectH); };
   return (
-    <div style={{ position: 'relative', width: '100%' }}>
+    <div style={{ position: 'relative', width: '100%', height: '100%' }}>
       <svg ref={svgRef} viewBox="0 0 300 260" onClick={handleClick} onTouchStart={handleTouch}
-        style={{ width: '100%', display: 'block', background: courtColor || '#c8922a', borderRadius: 8, cursor: 'crosshair', touchAction: 'none', userSelect: 'none' }}>
+        style={{ width: '100%', height: '100%', display: 'block', background: courtColor || '#c8922a', borderRadius: 8, cursor: 'crosshair', touchAction: 'none', userSelect: 'none' }}>
         <rect x="5" y="5" width="290" height="250" fill={courtColor || '#c8922a'} stroke="#fff" strokeWidth="2" rx="3" />
         <rect x="100" y="5" width="100" height="115" fill={laneColor || '#a06414'} stroke="#fff" strokeWidth="1.5" />
         <line x1="100" y1="120" x2="200" y2="120" stroke="#fff" strokeWidth="1.5" />
@@ -350,6 +357,9 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   // Timeouts
   const [timeoutLog, setTimeoutLog] = useState(game.meta?.timeoutLog || []);
   const [toAllot, setToAllot] = useState(game.meta?.toAllot || 5);
+  // Snapshots taken before each sub / period change so UNDO can rewind them with the tags
+  const [timeline, setTimeline] = useState(game.meta?.timeline || []);
+  const [resetArmed, setResetArmed] = useState(false);
   // Team fouls: bonus (2 shots) starts on this foul number; reset by quarter/half/game
   const [foulBonusAt, setFoulBonusAt] = useState(game.meta?.foulBonusAt || 5);
   const [foulReset, setFoulReset] = useState(game.meta?.foulReset || 'quarter');
@@ -437,7 +447,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
 
   const commitStatOnly = (playerId, key, loggedShot, sid) => {
     setStats(prev => adjustStat(prev, playerId, key, 1));
-    setActionHistory(prev => [...prev, { playerId, key, loggedShot: !!loggedShot, sid: sid || null, period: currentPeriod }]);
+    setActionHistory(prev => [...prev, { playerId, key, loggedShot: !!loggedShot, sid: sid || null, period: currentPeriod, min: clockMinutes, sec: clockSeconds }]);
   };
 
   const tagStat = (playerId, key) => {
@@ -492,7 +502,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
     return -1;
   };
 
-  const deleteActionAt = (i) => {
+  const deleteActionAt = (i, shift = true) => {
     const a = actionHistory[i];
     if (!a) return;
     setStats(prev => adjustStat(prev, a.playerId, a.key, -1));
@@ -501,11 +511,37 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
       if (idx >= 0) setShotLog(prev => prev.filter((_, j) => j !== idx));
     }
     setActionHistory(prev => prev.filter((_, j) => j !== i));
+    if (shift) {
+      // a tag removed from the middle: later subs/timeouts now sit one tag earlier
+      setTimeline(prev => prev.map(t => t.at > i ? { ...t, at: t.at - 1 } : t));
+      setTimeoutLog(prev => prev.map(t => (t.at != null && t.at > i) ? { ...t, at: t.at - 1 } : t));
+    }
   };
 
+  // UNDO removes the last tag AND rewinds anything that happened after the tag before it:
+  // subs, period changes, minutes played, timeouts and the clock.
   const undoLastAction = () => {
     if (actionHistory.length === 0) return;
-    deleteActionAt(actionHistory.length - 1);
+    const newLen = actionHistory.length - 1;
+    deleteActionAt(newLen, false);
+    setTimeoutLog(prev => prev.filter(t => t.at == null || t.at <= newLen));
+    const toRevert = timeline.filter(t => t.at > newLen);
+    if (toRevert.length > 0) {
+      const first = toRevert[0];
+      setOnCourt(first.onCourt);
+      setCheckInClock(first.checkInClock);
+      setMinutesLog(first.minutesLog);
+      setCurrentPeriod(first.period);
+      setClockMinutes(first.min);
+      setClockSeconds(first.sec);
+      setTimeline(prev => prev.filter(t => t.at <= newLen));
+    } else {
+      const prevTag = actionHistory[newLen - 1];
+      if (prevTag && prevTag.min != null && (prevTag.period || 1) === currentPeriod) {
+        setClockMinutes(prevTag.min);
+        setClockSeconds(prevTag.sec);
+      }
+    }
   };
 
   const openEdit = (i) => {
@@ -541,7 +577,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   // Timeouts
   const toUsed = (side) => timeoutLog.filter(t => t.team === side).length;
   const callTimeout = (side) => {
-    setTimeoutLog(prev => [...prev, { team: side, period: currentPeriod, min: clockMinutes, sec: clockSeconds }]);
+    setTimeoutLog(prev => [...prev, { team: side, period: currentPeriod, min: clockMinutes, sec: clockSeconds, at: actionHistory.length }]);
   };
   const undoTimeout = () => setTimeoutLog(prev => prev.slice(0, -1));
 
@@ -557,19 +593,19 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
     autoSaveTimer.current = setTimeout(() => {
       supabase.from('games').update({
         player_stats: stats, shot_log: shotLog,
-        meta: { ...game.meta, ourScore: String(ourScore), theirScore: String(oppScore), currentPeriod, clockMinutes, clockSeconds, onCourt, checkInClock, minutesLog, actionHistory, timeoutLog, toAllot, foulBonusAt, foulReset },
+        meta: { ...game.meta, ourScore: String(ourScore), theirScore: String(oppScore), currentPeriod, clockMinutes, clockSeconds, onCourt, checkInClock, minutesLog, actionHistory, timeline, timeoutLog, toAllot, foulBonusAt, foulReset },
         game_format: gameFormat, updated_at: new Date().toISOString(),
       }).eq('id', game.id).then(({ error }) => { if (error) console.error('Auto-save failed:', error.message); });
     }, 800);
     return () => { if (autoSaveTimer.current) clearTimeout(autoSaveTimer.current); };
-  }, [stats, shotLog, onCourt, checkInClock, minutesLog, currentPeriod, clockMinutes, clockSeconds, gameFormat, actionHistory, timeoutLog, toAllot, foulBonusAt, foulReset]);
+  }, [stats, shotLog, onCourt, checkInClock, minutesLog, currentPeriod, clockMinutes, clockSeconds, gameFormat, actionHistory, timeline, timeoutLog, toAllot, foulBonusAt, foulReset]);
 
   useEffect(() => { if (playLogRef.current) playLogRef.current.scrollTop = playLogRef.current.scrollHeight; }, [actionHistory, logExpanded]);
 
   const saveGame = async () => {
     const { error } = await supabase.from('games').update({
       player_stats: stats, shot_log: shotLog,
-      meta: { ...game.meta, ourScore: String(ourScore), theirScore: String(oppScore), currentPeriod, clockMinutes, clockSeconds, onCourt, checkInClock, minutesLog, actionHistory, timeoutLog, toAllot, foulBonusAt, foulReset },
+      meta: { ...game.meta, ourScore: String(ourScore), theirScore: String(oppScore), currentPeriod, clockMinutes, clockSeconds, onCourt, checkInClock, minutesLog, actionHistory, timeline, timeoutLog, toAllot, foulBonusAt, foulReset },
       game_format: gameFormat, updated_at: new Date().toISOString(),
     }).eq('id', game.id);
     if (!error) onSaved(); else alert('Error saving: ' + error.message);
@@ -584,7 +620,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
     });
     const { error } = await supabase.from('games').update({
       player_stats: stats, shot_log: shotLog,
-      meta: { ...game.meta, ourScore: String(ourScore), theirScore: String(oppScore), currentPeriod, clockMinutes, clockSeconds, onCourt, checkInClock: {}, minutesLog: finalLog, actionHistory, timeoutLog, toAllot, foulBonusAt, foulReset },
+      meta: { ...game.meta, ourScore: String(ourScore), theirScore: String(oppScore), currentPeriod, clockMinutes, clockSeconds, onCourt, checkInClock: {}, minutesLog: finalLog, actionHistory, timeline, timeoutLog, toAllot, foulBonusAt, foulReset },
       game_format: gameFormat, is_final: true, updated_at: new Date().toISOString(),
     }).eq('id', game.id);
     if (!error) { setMinutesLog(finalLog); setCheckInClock({}); setConfirmingEnd(false); setShowReport(true); } else alert('Error saving: ' + error.message);
@@ -604,11 +640,22 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
       return next;
     });
   };
+  // Remember the state before a sub / period change so UNDO can rewind it
+  const pushSnap = () => setTimeline(prev => [...prev, { at: actionHistory.length, onCourt, checkInClock, minutesLog, period: currentPeriod, min: clockMinutes, sec: clockSeconds }]);
+  // Wipe the clock, lineup, minutes and timeouts (tags are kept) and start over from the starters
+  const resetTimeAndLineup = () => {
+    setMinutesLog({}); setCheckInClock({}); setTimeline([]); setTimeoutLog([]);
+    setCurrentPeriod(1); setClockMinutes(gameFormat.minutes); setClockSeconds(0);
+    setSubOutIds([]); setSubInIds([]); setShowSubs(false);
+    setResetArmed(false); setEditingClock(false);
+    setOnCourt(null);
+  };
   const openSubs = () => { setShowSubs(true); setSubOutIds([]); setSubInIds([]); setSubMin(clockMinutes); setSubSec(clockSeconds); };
   const toggleSubOut = (pid) => setSubOutIds(prev => prev.includes(pid) ? prev.filter(x=>x!==pid) : [...prev,pid]);
   const toggleSubIn = (pid) => setSubInIds(prev => prev.includes(pid) ? prev.filter(x=>x!==pid) : [...prev,pid]);
   const confirmSub = () => {
     if (subOutIds.length===0 || subOutIds.length!==subInIds.length) return;
+    pushSnap();
     // The sub happens at the clock time picked in the Subs window
     const ts = subMin * 60 + subSec;
     setMinutesLog(prev => {
@@ -625,9 +672,10 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
     setClockMinutes(subMin); setClockSeconds(subSec);
     setSubOutIds([]); setSubInIds([]); setShowSubs(false);
   };
-  const openClockEdit = () => { setEditMin(clockMinutes); setEditSec(clockSeconds); setEditingClock(true); };
+  const openClockEdit = () => { setResetArmed(false); setEditMin(clockMinutes); setEditSec(clockSeconds); setEditingClock(true); };
   const saveClockEdit = () => { setClockMinutes(editMin); setClockSeconds(editSec); setEditingClock(false); };
   const advancePeriod = () => {
+    pushSnap();
     bankMinutes(0); // the period ran to 0:00
     const isOT = currentPeriod >= gameFormat.periods;
     const newMinutes = isOT ? gameFormat.otMinutes : gameFormat.minutes;
@@ -637,6 +685,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   // Jump directly to any period (including back to Q1)
   const goToPeriod = (n) => {
     if (n === currentPeriod) return;
+    pushSnap();
     bankMinutes(n > currentPeriod ? 0 : clockTotalSeconds);
     const mins = n > gameFormat.periods ? gameFormat.otMinutes : gameFormat.minutes;
     setCurrentPeriod(n); setClockMinutes(mins); setClockSeconds(0);
@@ -672,6 +721,9 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   };
 
   const editingAction = editingIdx != null ? actionHistory[editingIdx] : null;
+  // Matching side buttons: 5 players + Unknown on the left, 6 actions on the right
+  const sideBtn = { flex: 1, minHeight: 0, borderRadius: 7, cursor: 'pointer', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '1px 2px', overflow: 'hidden' };
+  const actBtn = { ...sideBtn, background: 'rgba(255,255,255,0.07)', border: `1px solid ${COLORS.border}`, color: COLORS.text, fontWeight: 700, fontSize: 11 };
   const unknownCount = actionHistory.filter(a => a.playerId === 'UNK').length;
   const lastTimeout = timeoutLog.length > 0 ? timeoutLog[timeoutLog.length - 1] : null;
 
@@ -867,6 +919,8 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
               })}
             </div>
             <button onClick={() => { setDraftFormat(gameFormat); setEditingFormat(true); }} style={{ width: '100%', padding: 10, background: 'none', border: `1px solid ${COLORS.gold}`, color: COLORS.gold, borderRadius: 8, fontWeight: 700, marginBottom: 8, cursor: 'pointer' }}>▼ Edit Game Format</button>
+            <button onClick={() => (resetArmed ? resetTimeAndLineup() : setResetArmed(true))} style={{ width: '100%', padding: 10, background: resetArmed ? COLORS.red : COLORS.redBg, border: `1px solid ${COLORS.red}`, color: resetArmed ? '#ffffff' : COLORS.red, borderRadius: 8, fontWeight: 700, marginBottom: 8, cursor: 'pointer' }}>{resetArmed ? 'Tap again to reset everything' : '⚠ Reset clock, lineup & minutes'}</button>
+            {resetArmed && <div style={{ fontSize: 11, color: COLORS.muted, marginBottom: 8 }}>Back to Q1 full clock, no minutes, no timeouts, and you pick starters again. Your tags are kept.</div>}
             <button onClick={() => setEditingClock(false)} style={{ width: '100%', padding: 10, background: 'none', border: `1px solid ${COLORS.border}`, color: COLORS.text, borderRadius: 8, cursor: 'pointer' }}>Cancel</button>
           </div>
         </div>
@@ -883,16 +937,16 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: 6, marginBottom: 8, alignItems: 'stretch' }}>
-        <div style={{ width: 78, display: 'flex', flexDirection: 'column', gap: 6, overflowY: 'auto', maxHeight: 260 }}>
+      <div style={{ display: 'flex', gap: 6, marginBottom: 8, height: 236, alignItems: 'stretch' }}>
+        <div style={{ width: 72, display: 'flex', flexDirection: 'column', gap: 4 }}>
           {courtPlayers.map(p => {
             const sel = selectedPlayer === p.id;
             const eff = calcEff(statsFor(p.id));
             const pf = foulsFor(p.id);
             return (
-              <button key={p.id} onClick={() => setSelectedPlayer(sel ? null : p.id)} style={{ padding: '6px 3px', borderRadius: 7, border: sel ? `2px solid ${COLORS.gold}` : '1px solid #ccc', background: sel ? COLORS.goldLight : COLORS.playerBtnBg, color: sel ? COLORS.textDark : COLORS.playerBtnText, cursor: 'pointer', textAlign: 'center', flexShrink: 0 }}>
-                <div style={{ fontSize: 11, fontWeight: 900, lineHeight: 1.2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>#{p.number||'—'} {(p.name||'').split(' ')[0]}</div>
-                <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 4, marginTop: 2 }}>
+              <button key={p.id} onClick={() => setSelectedPlayer(sel ? null : p.id)} style={{ ...sideBtn, border: sel ? `2px solid ${COLORS.gold}` : '1px solid #ccc', background: sel ? COLORS.goldLight : COLORS.playerBtnBg, color: sel ? COLORS.textDark : COLORS.playerBtnText }}>
+                <div style={{ fontSize: 11, fontWeight: 900, lineHeight: 1.2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>#{p.number||'—'} {(p.name||'').split(' ')[0]}</div>
+                <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 4, marginTop: 1 }}>
                   {pf > 0 && foulCircle(pf)}
                   <span style={{ fontSize: 9, fontWeight: 700, color: sel ? COLORS.textDark : (eff>=0?COLORS.green:COLORS.red) }}>{eff>=0?'+':''}{eff}</span>
                   <span style={{ fontSize: 8, color: sel ? COLORS.textDark : COLORS.muted }}>{fmtMin(liveMinutesFor(p.id))}</span>
@@ -900,21 +954,34 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
               </button>
             );
           })}
-          <button onClick={() => setSelectedPlayer(selectedPlayer === 'UNK' ? null : 'UNK')} style={{ padding: '8px 3px', borderRadius: 7, border: selectedPlayer === 'UNK' ? `2px solid ${COLORS.gold}` : '2px dashed #f97316', background: selectedPlayer === 'UNK' ? COLORS.goldLight : 'rgba(249,115,22,0.12)', color: selectedPlayer === 'UNK' ? COLORS.textDark : '#fb923c', cursor: 'pointer', textAlign: 'center', flexShrink: 0, fontSize: 11, fontWeight: 900 }}>❓ Unknown</button>
+          {(() => {
+            const sel = selectedPlayer === 'UNK';
+            const eff = calcEff(statsFor('UNK'));
+            const pf = foulsFor('UNK');
+            return (
+              <button onClick={() => setSelectedPlayer(sel ? null : 'UNK')} style={{ ...sideBtn, border: sel ? `2px solid ${COLORS.gold}` : '1px solid #ccc', background: sel ? COLORS.goldLight : COLORS.playerBtnBg, color: sel ? COLORS.textDark : COLORS.playerBtnText }}>
+                <div style={{ fontSize: 11, fontWeight: 900, lineHeight: 1.2, whiteSpace: 'nowrap' }}>❓ Unknown</div>
+                <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 4, marginTop: 1 }}>
+                  {pf > 0 && foulCircle(pf)}
+                  <span style={{ fontSize: 9, fontWeight: 700, color: sel ? COLORS.textDark : (eff>=0?COLORS.green:COLORS.red) }}>{eff>=0?'+':''}{eff}</span>
+                </div>
+              </button>
+            );
+          })()}
         </div>
-        <div style={{ flex: 1 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
           <MiniCourtTappable courtColor={court} laneColor={lane} onTap={handleCourtTap} pendingShot={pendingShot} onConfirmShot={confirmShot} onCancelShot={() => setPendingShot(null)} COLORS={COLORS} />
         </div>
-        <div style={{ width: 78, display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <button onClick={() => setSelectedPlayer('OPP')} style={{ width: '100%', padding: '8px 4px', borderRadius: 7, border: selectedPlayer==='OPP' ? `2px solid ${COLORS.gold}` : '1px solid #ccc', background: selectedPlayer==='OPP' ? COLORS.gold : COLORS.navyMid, color: selectedPlayer==='OPP' ? COLORS.textDark : COLORS.text, cursor: 'pointer', fontWeight: 700, fontSize: 10, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
+        <div style={{ width: 72, display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <button onClick={() => setSelectedPlayer(selectedPlayer === 'OPP' ? null : 'OPP')} style={{ ...sideBtn, flexDirection: 'row', gap: 4, fontWeight: 900, fontSize: 12, border: selectedPlayer==='OPP' ? `2px solid ${COLORS.gold}` : '1px solid #ccc', background: selectedPlayer==='OPP' ? COLORS.gold : COLORS.navyMid, color: selectedPlayer==='OPP' ? COLORS.textDark : COLORS.text }}>
             <span>{oppAbbr}</span>
             {foulsFor('OPP') > 0 && foulCircle(foulsFor('OPP'))}
           </button>
-          <button onClick={openSubs} style={{ padding: '8px 2px', background: 'rgba(255,255,255,0.07)', border: `1px solid ${COLORS.border}`, borderRadius: 8, color: COLORS.text, fontWeight: 700, fontSize: 9, cursor: 'pointer' }}>🔄 Subs</button>
-          <button onClick={() => { setBoxView('game'); setShowLiveBoxScore(true); }} style={{ padding: '8px 2px', background: 'rgba(255,255,255,0.07)', border: `1px solid ${COLORS.border}`, borderRadius: 8, color: COLORS.text, fontWeight: 700, fontSize: 9, cursor: 'pointer' }}>📊 Box</button>
-          <button onClick={() => setShowShotChart(true)} style={{ padding: '8px 2px', background: 'rgba(255,255,255,0.07)', border: `1px solid ${COLORS.border}`, borderRadius: 8, color: COLORS.text, fontWeight: 700, fontSize: 9, cursor: 'pointer' }}>🎯 Shots</button>
-          <button onClick={saveGame} style={{ padding: '8px 2px', background: 'rgba(200,168,75,0.1)', border: `1px solid ${COLORS.gold}`, borderRadius: 8, color: COLORS.gold, fontWeight: 700, fontSize: 9, cursor: 'pointer' }}>💾 Save</button>
-          <button onClick={() => setConfirmingEnd(true)} style={{ padding: '8px 2px', background: COLORS.redBg, border: `1px solid ${COLORS.red}`, borderRadius: 8, color: COLORS.red, fontWeight: 700, fontSize: 9, cursor: 'pointer' }}>🏁 End</button>
+          <button onClick={openSubs} style={actBtn}>🔄 Subs</button>
+          <button onClick={() => { setBoxView('game'); setShowLiveBoxScore(true); }} style={actBtn}>📊 Box</button>
+          <button onClick={() => setShowShotChart(true)} style={actBtn}>🎯 Shots</button>
+          <button onClick={saveGame} style={{ ...actBtn, background: 'rgba(200,168,75,0.1)', border: `1px solid ${COLORS.gold}`, color: COLORS.gold }}>💾 Save</button>
+          <button onClick={() => setConfirmingEnd(true)} style={{ ...actBtn, background: COLORS.redBg, border: `1px solid ${COLORS.red}`, color: COLORS.red }}>🏁 End</button>
         </div>
       </div>
 
