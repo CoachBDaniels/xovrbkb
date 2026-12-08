@@ -21,6 +21,66 @@ function isInsideArc(x, y) {
   return dist < 145;
 }
 
+// Builds a list of finished possessions from the play log (no extra tagging needed).
+// A possession ends on: a made shot, a missed shot that is not rebounded by the shooting team,
+// a turnover (or steal), or a free-throw trip. Offensive rebounds keep the possession alive.
+function computePossessions(actions) {
+  const side = (a) => (a.playerId === 'OPP' ? 'opp' : 'us');
+  const other = (x) => (x === 'us' ? 'opp' : 'us');
+  const isFT = (k) => k === 'FTM' || k === 'FTA';
+  const isReb = (k) => k === 'O' || k === 'D';
+  const recs = [];
+  const carry = { us: 0, opp: 0 };
+  const push = (sd, result, pts, a, idx) => { recs.push({ side: sd, result, pts: pts + carry[sd], period: a.period || 1, idx }); carry[sd] = 0; };
+  let i = 0;
+  while (i < actions.length) {
+    const a = actions[i];
+    const k = a.key;
+    const sd = side(a);
+    if (k === '2PM' || k === '3PM') { push(sd, 'score', k === '3PM' ? 3 : 2, a, i); i++; continue; }
+    if (k === '2PA' || k === '3PA') {
+      // missed shot with a shooting foul: the free-throw trip ends the possession
+      let j = i + 1;
+      while (j < actions.length && actions[j].key === 'PF' && side(actions[j]) === other(sd)) j++;
+      const afterFoul = actions[j];
+      if (afterFoul && isFT(afterFoul.key) && side(afterFoul) === sd) { i++; continue; }
+      // offensive rebound: possession continues
+      const rb = actions[i + 1];
+      if (rb && isReb(rb.key) && side(rb) === sd) { i++; continue; }
+      push(sd, 'miss', 0, a, i); i++; continue;
+    }
+    if (k === 'TO') { push(sd, 'turnover', 0, a, i); i++; continue; }
+    if (k === 'STL') {
+      // a steal ends the other team's possession, unless their turnover is already tagged next to it
+      const o = other(sd);
+      const prev = actions[i - 1];
+      const next = actions[i + 1];
+      const adjacent = (prev && prev.key === 'TO' && side(prev) === o) || (next && next.key === 'TO' && side(next) === o);
+      if (!adjacent) push(o, 'turnover', 0, a, i);
+      i++; continue;
+    }
+    if (isFT(k)) {
+      let e = i;
+      while (e + 1 < actions.length && isFT(actions[e + 1].key) && side(actions[e + 1]) === sd) e++;
+      let made = 0;
+      for (let m = i; m <= e; m++) if (actions[m].key === 'FTM') made++;
+      const last = actions[e];
+      // and-one: free throw right after a made shot by the same team adds to that possession
+      const lr = recs[recs.length - 1];
+      let andOne = !!(lr && lr.side === sd && lr.result === 'score');
+      if (andOne) { for (let m = lr.idx + 1; m < i; m++) { if (actions[m].key !== 'PF') { andOne = false; break; } } }
+      if (andOne) { lr.pts += made; i = e + 1; continue; }
+      // missed last free throw that is rebounded by the shooting team: possession continues
+      const nxt = actions[e + 1];
+      if (last.key === 'FTA' && nxt && isReb(nxt.key) && side(nxt) === sd) { carry[sd] += made; i = e + 1; continue; }
+      push(sd, 'foul', made, last, e);
+      i = e + 1; continue;
+    }
+    i++;
+  }
+  return recs;
+}
+
 // Minutes + seconds dropdowns (minutes count down from the period length)
 function ClockSelect({ minutes, seconds, periodMinutes, onChange, COLORS }) {
   const maxMin = Math.max(periodMinutes || 0, minutes || 0);
@@ -360,6 +420,8 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   // Snapshots taken before each sub / period change so UNDO can rewind them with the tags
   const [timeline, setTimeline] = useState(game.meta?.timeline || []);
   const [resetArmed, setResetArmed] = useState(false);
+  const [showPoss, setShowPoss] = useState(false);
+  const [possView, setPossView] = useState('game');
   // Team fouls: bonus (2 shots) starts on this foul number; reset by quarter/half/game
   const [foulBonusAt, setFoulBonusAt] = useState(game.meta?.foulBonusAt || 5);
   const [foulReset, setFoulReset] = useState(game.meta?.foulReset || 'quarter');
@@ -749,6 +811,40 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   const boxPlayers = boxHasUnknown ? [...players, { id: 'UNK', number: '?', name: 'Unknown' }] : players;
   const finalHasUnknown = Object.values(stats.UNK || {}).some(v => v > 0);
 
+  // Possessions (built from the play log)
+  const possRecs = computePossessions(actionHistory);
+  const possAgg = (view, sd) => {
+    const r = possRecs.filter(x => x.side === sd && periodInView(x.period, view));
+    const o = { poss: r.length, pts: 0, score: 0, miss: 0, foul: 0, turnover: 0 };
+    r.forEach(x => { o.pts += x.pts; o[x.result] += 1; });
+    return o;
+  };
+  const possPpp = (o) => (o.poss > 0 ? (o.pts / o.poss).toFixed(2) : '—');
+  const possCell = (n, total) => (total > 0 ? `${n} (${Math.round((n / total) * 100)}%)` : '0');
+  // Formula estimate as a cross-check: FGA + 0.44 x FTA + TO - OREB
+  const possEstimate = (view, sd) => {
+    const vs = viewStats(view);
+    let fga = 0, fta = 0, to = 0, oreb = 0;
+    Object.entries(vs).forEach(([id, st]) => {
+      if ((id === 'OPP') !== (sd === 'opp')) return;
+      fga += (st['2PM'] || 0) + (st['2PA'] || 0) + (st['3PM'] || 0) + (st['3PA'] || 0);
+      fta += (st.FTM || 0) + (st.FTA || 0);
+      to += st.TO || 0;
+      oreb += st.O || 0;
+    });
+    return Math.round((fga + 0.44 * fta + to - oreb) * 10) / 10;
+  };
+  const printPoss = () => {
+    const el = document.getElementById('poss-printable');
+    if (!el) return;
+    const win = window.open('', '_blank');
+    if (!win) return;
+    win.document.write(`<!DOCTYPE html><html><head><title>Possessions</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box;}body{font-family:Inter,sans-serif;color:#1a1a1a;margin:0;padding:16px;}table{width:100%;border-collapse:collapse;}@page{margin:10mm;}</style></head><body>${el.outerHTML}</body></html>`);
+    win.document.close();
+    win.focus();
+    setTimeout(() => { win.print(); }, 500);
+  };
+
   // Small round foul-count badge (number only)
   const foulCircle = (pf) => {
     const fc = foulBadgeColors(pf);
@@ -987,7 +1083,8 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
 
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
         {onBack && <button onClick={onBack} style={{ padding: '4px 10px', fontSize: 11, background: 'none', border: `1px solid ${COLORS.border}`, color: COLORS.muted, borderRadius: 6, cursor: 'pointer' }}>← {backLabel || 'Back'}</button>}
-        <button onClick={togglePrompts} title="Ask for the assist after a make and the rebound after a miss" style={{ marginLeft: 'auto', padding: '4px 10px', fontSize: 11, fontWeight: 800, background: promptsOn ? COLORS.goldLight : 'none', border: `1px solid ${promptsOn ? COLORS.gold : COLORS.border}`, color: promptsOn ? COLORS.gold : COLORS.muted, borderRadius: 6, cursor: 'pointer' }}>⚡ Ast/Reb prompts: {promptsOn ? 'ON' : 'OFF'}</button>
+        <button onClick={() => { setPossView('game'); setShowPoss(true); }} style={{ marginLeft: 'auto', padding: '4px 10px', fontSize: 11, fontWeight: 800, background: 'none', border: `1px solid ${COLORS.gold}`, color: COLORS.gold, borderRadius: 6, cursor: 'pointer' }}>📈 Possessions</button>
+        <button onClick={togglePrompts} title="Ask for the assist after a make and the rebound after a miss" style={{ padding: '4px 10px', fontSize: 11, fontWeight: 800, background: promptsOn ? COLORS.goldLight : 'none', border: `1px solid ${promptsOn ? COLORS.gold : COLORS.border}`, color: promptsOn ? COLORS.gold : COLORS.muted, borderRadius: 6, cursor: 'pointer' }}>⚡ Ast/Reb prompts: {promptsOn ? 'ON' : 'OFF'}</button>
       </div>
 
       {/* Play log — tap any entry to edit or delete it */}
@@ -1155,6 +1252,116 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
           </div>
         </div>
       )}
+
+      {showPoss && (() => {
+        const th = { padding: '7px 5px', fontWeight: 700, fontSize: 10, letterSpacing: 0.5, textTransform: 'uppercase', textAlign: 'center', background: '#1a3a6b', color: '#fff' };
+        const td = { padding: '8px 5px', textAlign: 'center', borderBottom: '1px solid #dde3ef', fontSize: 12 };
+        const us = possAgg(possView, 'us');
+        const op = possAgg(possView, 'opp');
+        const viewLabel = (boxViewOptions.find(o => o.key === possView) || {}).label || 'Final';
+        const net = (us.poss > 0 && op.poss > 0) ? (us.pts / us.poss - op.pts / op.poss) : null;
+        const mismatch = possView === 'game' && (us.pts !== ourScore || op.pts !== oppScore);
+        const row = (label, o, bold) => (
+          <tr style={{ background: bold ? '#f0f4fa' : 'transparent' }}>
+            <td style={{ ...td, textAlign: 'left', fontWeight: 700 }}>{label}</td>
+            <td style={td}>{o.poss}</td>
+            <td style={td}>{o.pts}</td>
+            <td style={{ ...td, fontWeight: 900, color: '#1a3a6b', fontSize: 14 }}>{possPpp(o)}</td>
+            <td style={td}>{possCell(o.score, o.poss)}</td>
+            <td style={td}>{possCell(o.miss, o.poss)}</td>
+            <td style={td}>{possCell(o.foul, o.poss)}</td>
+            <td style={td}>{possCell(o.turnover, o.poss)}</td>
+          </tr>
+        );
+        return (
+          <>
+            <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.85)', zIndex: 300, display: 'flex', flexDirection: 'column' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 16px', background: '#0d1b2e', borderBottom: '1px solid #243d6b', flexShrink: 0 }}>
+                <button onClick={() => setShowPoss(false)} style={{ background: 'transparent', border: 'none', color: '#e8edf5', fontSize: 14, fontWeight: 700, cursor: 'pointer', padding: 6 }}>✕ Close</button>
+                <button onClick={printPoss} style={{ background: '#c8a84b', border: 'none', color: '#0d1b2e', fontWeight: 800, fontSize: 13, padding: '8px 16px', borderRadius: 8, cursor: 'pointer' }}>🖨 Print</button>
+              </div>
+              <div style={{ flex: 1, overflow: 'auto', background: '#fff', padding: '20px 12px 90px' }}>
+                <div id="poss-printable" style={{ maxWidth: 760, margin: '0 auto', fontFamily: 'Inter, sans-serif', color: '#1a1a1a' }}>
+                  <div style={{ background: '#1a3a6b', color: '#fff', padding: '14px 16px', borderRadius: '10px 10px 0 0' }}>
+                    <div style={{ fontSize: 11, color: '#aab8d4', letterSpacing: 1, textTransform: 'uppercase' }}>Possessions · {viewLabel}</div>
+                    <div style={{ fontSize: 18, fontWeight: 800 }}>{ourAbbr} vs. {oppDisplayName}</div>
+                  </div>
+                  <div style={{ height: 4, background: '#c8a84b' }} />
+                  <div style={{ overflowX: 'auto' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 12 }}>
+                      <thead><tr>
+                        <th style={{ ...th, textAlign: 'left' }}>Team</th>
+                        <th style={th}>Poss</th>
+                        <th style={th}>Pts</th>
+                        <th style={th}>PPP</th>
+                        <th style={th}>Score</th>
+                        <th style={th}>Miss</th>
+                        <th style={th}>Foul</th>
+                        <th style={th}>TO</th>
+                      </tr></thead>
+                      <tbody>
+                        {row(`${ourAbbr.slice(0,4)} offense`, us, false)}
+                        {row(`${oppAbbr.slice(0,4)} offense`, op, true)}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div style={{ marginTop: 10, fontSize: 12, color: '#444' }}>
+                    {net != null && <div style={{ fontWeight: 800, color: net >= 0 ? '#16a34a' : '#dc2626', marginBottom: 4 }}>Net: {net >= 0 ? '+' : ''}{net.toFixed(2)} points per possession</div>}
+                    <div>Formula estimate (FGA + 0.44 × FTA + TO − OREB): {ourAbbr.slice(0,4)} {possEstimate(possView, 'us')} · {oppAbbr.slice(0,4)} {possEstimate(possView, 'opp')}</div>
+                    {mismatch && <div style={{ color: '#b45309', marginTop: 4 }}>Note: possession points ({us.pts}-{op.pts}) differ from the score ({ourScore}-{oppScore}). Some tags may be missing or an unusual sequence was counted differently.</div>}
+                  </div>
+
+                  <div style={{ marginTop: 18, fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: '#1a3a6b', marginBottom: 6 }}>By period</div>
+                  <div style={{ overflowX: 'auto' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                      <thead><tr>
+                        <th style={{ ...th, textAlign: 'left' }}></th>
+                        <th style={th}>{ourAbbr.slice(0,4)} Poss</th>
+                        <th style={th}>Pts</th>
+                        <th style={th}>PPP</th>
+                        <th style={th}>{oppAbbr.slice(0,4)} Poss</th>
+                        <th style={th}>Pts</th>
+                        <th style={th}>PPP</th>
+                      </tr></thead>
+                      <tbody>
+                        {boxViewOptions.map(o => {
+                          const a = possAgg(o.key, 'us');
+                          const b = possAgg(o.key, 'opp');
+                          const isSum = o.key === 'h1' || o.key === 'h2' || o.key === 'game';
+                          return (
+                            <tr key={o.key} style={{ background: isSum ? '#f0f4fa' : 'transparent', fontWeight: isSum ? 800 : 500 }}>
+                              <td style={{ ...td, textAlign: 'left', fontWeight: 700 }}>{o.label}</td>
+                              <td style={td}>{a.poss}</td>
+                              <td style={td}>{a.pts}</td>
+                              <td style={{ ...td, fontWeight: 800, color: '#1a3a6b' }}>{possPpp(a)}</td>
+                              <td style={td}>{b.poss}</td>
+                              <td style={td}>{b.pts}</td>
+                              <td style={{ ...td, fontWeight: 800, color: '#1a3a6b' }}>{possPpp(b)}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div style={{ marginTop: 16, padding: 12, background: '#f0f4fa', borderRadius: 8, borderLeft: '4px solid #c8a84b', fontSize: 11, lineHeight: 1.5 }}>
+                    <div style={{ fontWeight: 800, color: '#1a3a6b', marginBottom: 4 }}>How possessions are counted</div>
+                    A possession ends on a made shot (Score), a miss that the shooting team does not rebound (Miss), a free-throw trip (Foul), or a turnover or steal (TO). Offensive rebounds keep the same possession alive. Counts come from your tags, so tag rebounds and turnovers for the best accuracy. PPP = points per possession.
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div style={{ position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 400, background: 'rgba(10,20,40,0.97)', borderTop: `2px solid ${COLORS.gold}`, padding: '8px 8px calc(8px + env(safe-area-inset-bottom))', display: 'flex', gap: 6, overflowX: 'auto' }}>
+              {boxViewOptions.map(o => {
+                const sel = possView === o.key;
+                return (
+                  <button key={o.key} onClick={() => setPossView(o.key)} style={{ flexShrink: 0, padding: '10px 14px', borderRadius: 8, fontWeight: 800, fontSize: 13, cursor: 'pointer', background: sel ? COLORS.gold : COLORS.navyDark, color: sel ? COLORS.textDark : '#ffffff', border: `2px solid ${sel ? COLORS.gold : COLORS.border}` }}>{o.label}</button>
+                );
+              })}
+            </div>
+          </>
+        );
+      })()}
 
       {showLiveBoxScore && (
         <>
