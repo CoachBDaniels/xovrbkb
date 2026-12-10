@@ -290,7 +290,13 @@ function BoxScoreReportInner({ team, teamName, logo, opponent, players, stats, m
   };
   const statsFor = (id) => stats[id] || emptyPlayerStats();
 
-  const sorted = [...players].sort((a, b) => calcEff(statsFor(b.id)) - calcEff(statsFor(a.id)));
+  // A player with no minutes, no stats and not on the floor did not play (DNP)
+  const isDNP = (pid) => liveMinutesFor(pid) === 0 && !(onCourt || []).includes(pid) && Object.values(statsFor(pid) || {}).every(v => !v);
+  const sorted = [...players].sort((a, b) => {
+    const da = isDNP(a.id) ? 1 : 0, db = isDNP(b.id) ? 1 : 0;
+    if (da !== db) return da - db;
+    return calcEff(statsFor(b.id)) - calcEff(statsFor(a.id));
+  });
   const teamPts = sorted.reduce((s, p) => s + calcPts(statsFor(p.id)), 0);
   const teamEff = sorted.reduce((s, p) => s + calcEff(statsFor(p.id)), 0);
   const sumOurs = (key) => sorted.reduce((s, p) => s + (statsFor(p.id)[key] || 0), 0);
@@ -386,6 +392,15 @@ function BoxScoreReportInner({ team, teamName, logo, opponent, players, stats, m
                   const minSec = liveMinutesFor(p.id);
                   const minDecimal = minSec / 60;
                   const per = minDecimal > 0 ? (eff / minDecimal).toFixed(1) : '—';
+                  if (isDNP(p.id)) {
+                    return (
+                      <tr key={p.id} style={{ background: i % 2 === 1 ? '#f0f4fa' : 'transparent', color: '#8a94a6' }}>
+                        <td style={td}>{p.number || '—'}</td>
+                        <td style={{ ...td, textAlign: 'left', fontWeight: 600 }}>{p.name}</td>
+                        <td style={{ ...td, textAlign: 'left', fontStyle: 'italic', letterSpacing: 1 }} colSpan={19}>DNP</td>
+                      </tr>
+                    );
+                  }
                   return (
                     <tr key={p.id} style={{ background: i % 2 === 1 ? '#f0f4fa' : 'transparent' }}>
                       <td style={td}>{p.number || '—'}</td>
