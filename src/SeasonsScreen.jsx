@@ -32,6 +32,8 @@ function GameEditorModal({ game, team, onClose, onSaved }) {
   const [players, setPlayers] = useState([]);
   const [stats, setStats] = useState(JSON.parse(JSON.stringify(game.player_stats || {})));
   const [actionHistory, setActionHistory] = useState(game.meta?.actionHistory ? [...game.meta.actionHistory] : null);
+  const [timeline, setTimeline] = useState(game.meta?.timeline ? [...game.meta.timeline] : []);
+  const [timeoutLog, setTimeoutLog] = useState(game.meta?.timeoutLog ? [...game.meta.timeoutLog] : []);
   const [saving, setSaving] = useState(false);
   const [editingIdx, setEditingIdx] = useState(null);
   const [editPlayer, setEditPlayer] = useState('');
@@ -56,6 +58,7 @@ function GameEditorModal({ game, team, onClose, onSaved }) {
 
   const playerName = (id) => {
     if (id === 'OPP') return 'OPP';
+    if (id === 'UNK') return '❓ Unknown';
     const p = players.find(p => p.id === id);
     return p ? `#${p.number || '—'} ${p.name}` : '#?';
   };
@@ -82,6 +85,9 @@ function GameEditorModal({ game, team, onClose, onSaved }) {
       setStats(rebuildStats(next));
       return next;
     });
+    // subs and timeouts after the deleted tag now sit one tag earlier
+    setTimeline(prev => prev.map(t => t.at > idx ? { ...t, at: t.at - 1 } : t));
+    setTimeoutLog(prev => prev.map(t => (t.at != null && t.at > idx) ? { ...t, at: t.at - 1 } : t));
     setEditingIdx(null);
   };
 
@@ -100,7 +106,7 @@ function GameEditorModal({ game, team, onClose, onSaved }) {
     const ourScore = players.reduce((sum, p) => {
       const s = stats[p.id] || {};
       return sum + ((s['2PM'] || 0) * 2) + ((s['3PM'] || 0) * 3) + (s['FTM'] || 0);
-    }, 0);
+    }, 0) + calcPts(stats['UNK'] || {});
     const oppStats = stats['OPP'] || {};
     const theirScore = ((oppStats['2PM'] || 0) * 2) + ((oppStats['3PM'] || 0) * 3) + (oppStats['FTM'] || 0);
 
@@ -110,7 +116,7 @@ function GameEditorModal({ game, team, onClose, onSaved }) {
         ...game.meta,
         ourScore: String(ourScore),
         theirScore: String(theirScore),
-        ...(isEventMode ? { actionHistory } : {}),
+        ...(isEventMode ? { actionHistory, timeline, timeoutLog } : {}),
       },
       updated_at: new Date().toISOString(),
     };
@@ -147,9 +153,59 @@ function GameEditorModal({ game, team, onClose, onSaved }) {
 
         {isEventMode && (
           <div>
-            {actionHistory.map((a, i) => {
-              const isEditing = editingIdx === i;
-              return (
+            {(() => {
+              // running score after each tag, so any made basket shows where the game stood
+              const scoreVal = { '2PM': 2, '3PM': 3, FTM: 1 };
+              let us = 0, them = 0;
+              const scoreAfter = actionHistory.map(a => {
+                const v = scoreVal[a.key] || 0;
+                if (a.playerId === 'OPP') them += v; else us += v;
+                return [us, them];
+              });
+              const scoreBefore = (at) => (at > 0 && scoreAfter[at - 1]) ? scoreAfter[at - 1] : [0, 0];
+              const fmt = game.game_format || {};
+              const nPer = fmt.periods || 4;
+              const periodWord = (p) => p > nPer ? (p - nPer > 1 ? 'OT' + (p - nPer) : 'OT') : 'Q' + p;
+              const nm = (ids) => ids.map(playerName).join(', ');
+              const clk = (per, m, sc) => `${periodWord(per || 1)} ${m}:${String(sc || 0).padStart(2, '0')}`;
+              const curOnCourt = game.meta?.onCourt || null;
+              const curPeriod = game.meta?.currentPeriod || 1;
+              const events = [];
+              timeline.forEach((t, k) => {
+                const after = k + 1 < timeline.length ? timeline[k + 1].onCourt : curOnCourt;
+                const nextPeriod = k + 1 < timeline.length ? timeline[k + 1].period : curPeriod;
+                const kind = t.kind || ((nextPeriod !== t.period) ? 'period' : 'sub');
+                if (kind === 'sub') {
+                  const before = t.onCourt || [];
+                  const aft = after || [];
+                  const outIds = t.outIds || before.filter(id => !aft.includes(id));
+                  const inIds = t.inIds || aft.filter(id => !before.includes(id));
+                  if (outIds.length === 0 && inIds.length === 0) return;
+                  events.push({ at: t.at, ord: 0, text: `🔄 SUB · ${clk(t.period, t.evMin != null ? t.evMin : t.min, t.evSec != null ? t.evSec : t.sec)}`, detail: `IN ${nm(inIds)}  ·  OUT ${nm(outIds)}`, lineup: aft.length ? `On floor: ${nm(aft)}` : '' });
+                } else {
+                  events.push({ at: t.at, ord: 0, text: `⏱ ${t.toPeriod ? periodWord(t.toPeriod) + ' starts' : 'Period change'}`, detail: `after ${clk(t.period, t.min, t.sec)}`, lineup: '' });
+                }
+              });
+              timeoutLog.forEach(t => {
+                if (t.at == null) return;
+                events.push({ at: t.at, ord: 1, text: `⏱ TIMEOUT · ${t.team === 'opp' ? oppName : 'Us'} · ${clk(t.period, t.min, t.sec)}`, detail: '', lineup: '' });
+              });
+              const rows = [];
+              const pushEvents = (at) => events.filter(e => e.at === at).sort((x, y) => x.ord - y.ord).forEach((e, n) => {
+                const sc = scoreBefore(at);
+                rows.push(
+                  <div key={`ev-${at}-${e.ord}-${n}`} style={{ background: 'rgba(200,168,75,0.14)', border: `1px solid ${COLORS.gold}`, borderRadius: 8, padding: '8px 10px', marginBottom: 6, color: COLORS.gold, fontSize: 12, fontWeight: 700 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>{e.text}</span><span>{sc[0]}–{sc[1]}</span></div>
+                    {e.detail && <div style={{ fontWeight: 600, marginTop: 3, color: COLORS.text }}>{e.detail}</div>}
+                    {e.lineup && <div style={{ fontWeight: 500, fontSize: 10, marginTop: 2, color: COLORS.muted }}>{e.lineup}</div>}
+                  </div>
+                );
+              });
+              actionHistory.forEach((a, i) => {
+                pushEvents(i);
+                const isEditing = editingIdx === i;
+                const madeScore = !!scoreVal[a.key];
+                rows.push(
                 <div key={i} style={{ background: isEditing ? COLORS.navyMid : 'rgba(255,255,255,0.03)', border: `1px solid ${isEditing ? COLORS.gold : COLORS.border}`, borderRadius: 8, padding: '8px 10px', marginBottom: 6 }}>
                   {!isEditing ? (
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -158,6 +214,7 @@ function GameEditorModal({ game, team, onClose, onSaved }) {
                         <span style={{ color: COLORS.muted, margin: '0 6px' }}>·</span>
                         <span style={{ color: COLORS.gold, fontWeight: 700 }}>{a.key}</span>
                         {a.period && <span style={{ color: COLORS.muted, fontSize: 10, marginLeft: 6 }}>Q{a.period}</span>}
+                        {madeScore && <span style={{ color: COLORS.gold, fontSize: 12, fontWeight: 800, marginLeft: 8 }}>{scoreAfter[i][0]}–{scoreAfter[i][1]}</span>}
                       </div>
                       <button onClick={() => openEdit(i)} style={{ padding: '4px 10px', background: 'none', border: `1px solid ${COLORS.border}`, borderRadius: 6, color: COLORS.muted, fontSize: 11, cursor: 'pointer', fontWeight: 700 }}>Edit</button>
                     </div>
@@ -169,6 +226,7 @@ function GameEditorModal({ game, team, onClose, onSaved }) {
                         <select value={editPlayer} onChange={e => setEditPlayer(e.target.value)}
                           style={{ width: '100%', padding: '8px 10px', background: COLORS.navyDark, border: `1px solid ${COLORS.gold}`, borderRadius: 7, color: COLORS.gold, fontSize: 13, boxSizing: 'border-box' }}>
                           {players.map(p => <option key={p.id} value={p.id}>#{p.number || '—'} {p.name}</option>)}
+                          <option value="UNK">❓ Unknown</option>
                           <option value="OPP">OPP (Opponent)</option>
                         </select>
                       </div>
@@ -187,8 +245,11 @@ function GameEditorModal({ game, team, onClose, onSaved }) {
                     </div>
                   )}
                 </div>
-              );
-            })}
+                );
+              });
+              pushEvents(actionHistory.length);
+              return rows;
+            })()}
             {actionHistory.length === 0 && <div style={{ color: COLORS.muted, textAlign: 'center', padding: 32 }}>No tagged events found.</div>}
           </div>
         )}
