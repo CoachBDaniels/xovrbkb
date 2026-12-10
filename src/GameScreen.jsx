@@ -730,7 +730,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
     });
   };
   // Remember the state before a sub / period change so UNDO can rewind it
-  const pushSnap = () => setTimeline(prev => [...prev, { at: actionHistory.length, onCourt, checkInClock, minutesLog, period: currentPeriod, min: clockMinutes, sec: clockSeconds }]);
+  const pushSnap = (extra) => setTimeline(prev => [...prev, { at: actionHistory.length, onCourt, checkInClock, minutesLog, period: currentPeriod, min: clockMinutes, sec: clockSeconds, ...(extra || {}) }]);
   // Wipe the clock, lineup, minutes and timeouts (tags are kept) and start over from the starters
   const resetTimeAndLineup = () => {
     setMinutesLog({}); setCheckInClock({}); setTimeline([]); setTimeoutLog([]);
@@ -744,7 +744,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   const toggleSubIn = (pid) => setSubInIds(prev => prev.includes(pid) ? prev.filter(x=>x!==pid) : [...prev,pid]);
   const confirmSub = () => {
     if (subOutIds.length===0 || subOutIds.length!==subInIds.length) return;
-    pushSnap();
+    pushSnap({ kind: 'sub', outIds: [...subOutIds], inIds: [...subInIds], evMin: subMin, evSec: subSec });
     // The sub happens at the clock time picked in the Subs window
     const ts = subMin * 60 + subSec;
     setMinutesLog(prev => {
@@ -764,7 +764,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   const openClockEdit = () => { setResetArmed(false); setEditMin(clockMinutes); setEditSec(clockSeconds); setEditingClock(true); };
   const saveClockEdit = () => { setClockMinutes(editMin); setClockSeconds(editSec); setEditingClock(false); };
   const advancePeriod = () => {
-    pushSnap();
+    pushSnap({ kind: 'period', toPeriod: currentPeriod + 1 });
     bankMinutes(0); // the period ran to 0:00
     const isOT = currentPeriod >= gameFormat.periods;
     const newMinutes = isOT ? gameFormat.otMinutes : gameFormat.minutes;
@@ -774,7 +774,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   // Jump directly to any period (including back to Q1)
   const goToPeriod = (n) => {
     if (n === currentPeriod) return;
-    pushSnap();
+    pushSnap({ kind: 'period', toPeriod: n });
     bankMinutes(n > currentPeriod ? 0 : clockTotalSeconds);
     const mins = n > gameFormat.periods ? gameFormat.otMinutes : gameFormat.minutes;
     setCurrentPeriod(n); setClockMinutes(mins); setClockSeconds(0);
@@ -1152,23 +1152,75 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
       {actionHistory.length > 0 && (
         <div style={{ marginBottom: 10 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 3 }}>
-            <span style={{ fontSize: 10, color: COLORS.muted, fontWeight: 700 }}>PLAY LOG · {actionHistory.length} tags · tap one to edit{unknownCount > 0 && <span style={{ color: '#fb923c', marginLeft: 6 }}>· ❓ {unknownCount} to assign</span>}</span>
+            <span style={{ fontSize: 10, color: COLORS.muted, fontWeight: 700 }}>PLAY LOG · {actionHistory.length} tags · score shown as {ourAbbr.slice(0,4)}–{oppAbbr.slice(0,4)} · tap one to edit{unknownCount > 0 && <span style={{ color: '#fb923c', marginLeft: 6 }}>· ❓ {unknownCount} to assign</span>}</span>
             <button onClick={() => setLogExpanded(v => !v)} style={{ padding: '2px 8px', background: 'none', border: `1px solid ${COLORS.border}`, borderRadius: 6, color: COLORS.gold, fontSize: 10, fontWeight: 700, cursor: 'pointer' }}>{logExpanded ? '▼ Collapse' : '▲ Expand'}</button>
           </div>
           <div ref={playLogRef} style={{ height: logExpanded ? 240 : 52, overflowY: 'auto', borderRadius: 6, background: 'rgba(255,255,255,0.04)', border: `1px solid ${COLORS.border}`, padding: '2px 4px' }}>
-            {actionHistory.map((a, i) => {
-              const def = STAT_DEFS.find(d => d.key===a.key);
-              const label = labelForPlayer(a.playerId);
-              const isGreen = def ? def.value>=0 : true;
-              const isLast = i===actionHistory.length-1;
-              return (
-                <div key={`${a.sid||a.playerId}-${a.key}-${i}`} onClick={() => openEdit(i)}
-                  style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: logExpanded ? '7px 6px' : '2px 4px', marginBottom: logExpanded ? 2 : 0, borderRadius: 5, cursor: 'pointer', fontSize: logExpanded ? 12 : 11, fontWeight: isLast?800:600, color: isGreen?COLORS.statPosText:COLORS.statNegText, background: isLast?(isGreen?COLORS.statPosBg:COLORS.statNegBg):'rgba(255,255,255,0.03)', outline: a.playerId === 'UNK' ? '2px dashed #f97316' : 'none' }}>
-                  <span><span style={{ color: COLORS.muted, marginRight: 6 }}>{i+1}.</span>{label}</span>
-                  <span>{def?def.label:a.key}{a.loggedShot ? ' 📍' : ''} ✎</span>
-                </div>
-              );
-            })}
+            {(() => {
+              // running score after every tag, so every row can show where the game stood
+              const scoreVal = { '2PM': 2, '3PM': 3, FTM: 1 };
+              let us = 0, them = 0;
+              const scoreAfter = actionHistory.map(a => {
+                const v = scoreVal[a.key] || 0;
+                if (a.playerId === 'OPP') them += v; else us += v;
+                return [us, them];
+              });
+              const scoreBefore = (at) => (at > 0 && scoreAfter[at - 1]) ? scoreAfter[at - 1] : [0, 0];
+              const nm = (ids) => ids.map(labelForPlayer).join(', ');
+              const clk = (per, m, sc) => `${periodWord(per || 1)} ${m}:${String(sc || 0).padStart(2, '0')}`;
+              // sub / period / timeout moments, placed between the tags they happened between
+              const events = [];
+              timeline.forEach((t, k) => {
+                const after = k + 1 < timeline.length ? timeline[k + 1].onCourt : onCourt;
+                const nextPeriod = k + 1 < timeline.length ? timeline[k + 1].period : currentPeriod;
+                let kind = t.kind;
+                if (!kind) kind = (nextPeriod !== t.period) ? 'period' : 'sub';
+                if (kind === 'sub') {
+                  const before = t.onCourt || [];
+                  const aft = after || [];
+                  const outIds = t.outIds || before.filter(id => !aft.includes(id));
+                  const inIds = t.inIds || aft.filter(id => !before.includes(id));
+                  if (outIds.length === 0 && inIds.length === 0) return;
+                  const m = t.evMin != null ? t.evMin : t.min;
+                  const sc = t.evSec != null ? t.evSec : t.sec;
+                  events.push({ at: t.at, ord: 0, text: `🔄 SUB · ${clk(t.period, m, sc)}`, detail: `IN ${nm(inIds)}  ·  OUT ${nm(outIds)}`, lineup: aft.length ? `On floor: ${nm(aft)}` : '' });
+                } else {
+                  events.push({ at: t.at, ord: 0, text: `⏱ ${t.toPeriod ? periodWord(t.toPeriod) + ' starts' : 'Period change'}`, detail: `after ${clk(t.period, t.min, t.sec)}`, lineup: '' });
+                }
+              });
+              timeoutLog.forEach(t => {
+                if (t.at == null) return;
+                events.push({ at: t.at, ord: 1, text: `⏱ TIMEOUT · ${t.team === 'opp' ? oppAbbr : ourAbbr.slice(0, 4)} · ${clk(t.period, t.min, t.sec)}`, detail: '', lineup: '' });
+              });
+              const rows = [];
+              const pushEvents = (at) => events.filter(e => e.at === at).sort((a, b) => a.ord - b.ord).forEach((e, n) => {
+                const sc = scoreBefore(at);
+                rows.push(
+                  <div key={`ev-${at}-${e.ord}-${n}`} style={{ padding: logExpanded ? '6px 8px' : '2px 6px', margin: '2px 0', borderRadius: 5, background: 'rgba(200,168,75,0.14)', border: `1px solid ${COLORS.gold}`, color: COLORS.gold, fontSize: logExpanded ? 11 : 10, fontWeight: 700 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>{e.text}</span><span>{sc[0]}–{sc[1]}</span></div>
+                    {logExpanded && e.detail && <div style={{ fontWeight: 600, marginTop: 2, color: COLORS.text }}>{e.detail}</div>}
+                    {logExpanded && e.lineup && <div style={{ fontWeight: 500, fontSize: 10, marginTop: 1, color: COLORS.muted }}>{e.lineup}</div>}
+                  </div>
+                );
+              });
+              actionHistory.forEach((a, i) => {
+                pushEvents(i);
+                const def = STAT_DEFS.find(d => d.key===a.key);
+                const label = labelForPlayer(a.playerId);
+                const isGreen = def ? def.value>=0 : true;
+                const isLast = i===actionHistory.length-1;
+                const madeScore = !!scoreVal[a.key];
+                rows.push(
+                  <div key={`${a.sid||a.playerId}-${a.key}-${i}`} onClick={() => openEdit(i)}
+                    style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: logExpanded ? '7px 6px' : '2px 4px', marginBottom: logExpanded ? 2 : 0, borderRadius: 5, cursor: 'pointer', fontSize: logExpanded ? 12 : 11, fontWeight: isLast?800:600, color: isGreen?COLORS.statPosText:COLORS.statNegText, background: isLast?(isGreen?COLORS.statPosBg:COLORS.statNegBg):'rgba(255,255,255,0.03)', outline: a.playerId === 'UNK' ? '2px dashed #f97316' : 'none' }}>
+                    <span><span style={{ color: COLORS.muted, marginRight: 6 }}>{i+1}.</span>{label}</span>
+                    <span>{def?def.label:a.key}{a.loggedShot ? ' 📍' : ''}{madeScore ? <span style={{ marginLeft: 6, color: COLORS.gold, fontWeight: 800 }}>{scoreAfter[i][0]}–{scoreAfter[i][1]}</span> : null} ✎</span>
+                  </div>
+                );
+              });
+              pushEvents(actionHistory.length);
+              return rows;
+            })()}
           </div>
         </div>
       )}
@@ -1463,12 +1515,15 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
                         <th style={th}>PPP</th>
                         <th style={th}>Our Stops</th>
                         <th style={th}>Our Kills</th>
+                        <th style={th}>{oppAbbr.slice(0,4)} Stops</th>
+                        <th style={th}>{oppAbbr.slice(0,4)} Kills</th>
                       </tr></thead>
                       <tbody>
                         {boxViewOptions.map(o => {
                           const a = possAgg(o.key, 'us');
                           const b = possAgg(o.key, 'opp');
                           const sg = stopAgg(o.key, 'opp');
+                          const sg2 = stopAgg(o.key, 'us');
                           const isSum = o.key === 'h1' || o.key === 'h2' || o.key === 'game';
                           return (
                             <tr key={o.key} style={{ background: isSum ? '#f0f4fa' : 'transparent', fontWeight: isSum ? 800 : 500 }}>
@@ -1481,6 +1536,8 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
                               <td style={{ ...td, fontWeight: 800, color: '#1a3a6b' }}>{possPpp(b)}</td>
                               <td style={td}>{sg.stops}/{sg.poss}</td>
                               <td style={{ ...td, fontWeight: 800, color: sg.kills > 0 ? '#16a34a' : '#1a1a1a' }}>{sg.kills}</td>
+                              <td style={td}>{sg2.stops}/{sg2.poss}</td>
+                              <td style={{ ...td, fontWeight: 800, color: sg2.kills > 0 ? '#dc2626' : '#1a1a1a' }}>{sg2.kills}</td>
                             </tr>
                           );
                         })}
