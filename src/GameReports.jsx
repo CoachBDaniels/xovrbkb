@@ -585,7 +585,7 @@ export function PossessionsReport({ game, players, opponent, teamName, onClose }
   const ourScore = Number(meta.ourScore) || 0;
   const oppScore = Number(meta.theirScore) || 0;
   const oppDisplayName = opponent?.name || meta.opponentName || 'Opponent';
-  const ourAbbr = (teamName || 'US').slice(0, 4).toUpperCase();
+  const ourAbbr = 'BWD';
   const oppAbbr = opponent?.abbr || oppDisplayName.slice(0, 4).toUpperCase();
   const [possView, setPossView] = useState('game');
 
