@@ -256,6 +256,80 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
         />
       </div>
 
+      {/* Team Stats (season, per game) */}
+      {(() => {
+        const fin = allGames.filter(g => g.is_final && g.player_stats);
+        if (fin.length === 0) return null;
+        const keys = ['2PM', '2PA', '3PM', '3PA', 'FTM', 'FTA', 'O', 'D', 'AST', 'STL', 'TO', 'BS', 'PF'];
+        const us = {}, op = {};
+        keys.forEach(k => { us[k] = 0; op[k] = 0; });
+        let w = 0, l = 0, ptsFor = 0, ptsAgainst = 0;
+        fin.forEach(g => {
+          Object.entries(g.player_stats).forEach(([pid, st]) => {
+            const tgt = pid === 'OPP' ? op : us;
+            keys.forEach(k => { tgt[k] += (st && st[k]) || 0; });
+          });
+          const a = Number(g.meta?.ourScore) || 0;
+          const b = Number(g.meta?.theirScore) || 0;
+          ptsFor += a; ptsAgainst += b;
+          if (a > b) w++; else if (b > a) l++;
+        });
+        const n = fin.length;
+        const per = (v) => (v / n).toFixed(1);
+        const pc = (m, a) => (a > 0 ? Math.round((m / a) * 100) + '%' : '—');
+        const fg = (t) => ({ m: t['2PM'] + t['3PM'], a: t['2PM'] + t['3PM'] + t['2PA'] + t['3PA'] });
+        const tp = (t) => ({ m: t['3PM'], a: t['3PM'] + t['3PA'] });
+        const ft = (t) => ({ m: t['FTM'], a: t['FTM'] + t['FTA'] });
+        const pcOf = (f, t) => { const x = f(t); return pc(x.m, x.a); };
+        const margin = (ptsFor - ptsAgainst) / n;
+        const rows = [
+          ['Points', per(ptsFor), per(ptsAgainst)],
+          ['FG%', pcOf(fg, us), pcOf(fg, op)],
+          ['3P%', pcOf(tp, us), pcOf(tp, op)],
+          ['FT%', pcOf(ft, us), pcOf(ft, op)],
+          ['Rebounds', per(us['O'] + us['D']), per(op['O'] + op['D'])],
+          ['Off. Rebounds', per(us['O']), per(op['O'])],
+          ['Assists', per(us['AST']), per(op['AST'])],
+          ['Steals', per(us['STL']), per(op['STL'])],
+          ['Blocks', per(us['BS']), per(op['BS'])],
+          ['Turnovers', per(us['TO']), per(op['TO'])],
+          ['Fouls', per(us['PF']), per(op['PF'])],
+        ];
+        const th = { padding: '5px 8px', fontSize: 9, fontWeight: 800, color: COLORS.gold, letterSpacing: 1, textTransform: 'uppercase', textAlign: 'center', background: COLORS.navy };
+        const td = { padding: '6px 8px', fontSize: 13, fontWeight: 800, color: '#fff', textAlign: 'center', borderTop: '1px solid rgba(255,255,255,0.08)' };
+        return (
+          <div style={{ marginBottom: 20 }}>
+            <div style={{ fontSize: 11, color: COLORS.gold, letterSpacing: 1, textTransform: 'uppercase', fontWeight: 700, marginBottom: 6 }}>Team Stats · per game</div>
+            <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+              {[['Record', `${w}-${l}`], ['Games', String(n)], ['Avg margin', (margin >= 0 ? '+' : '') + margin.toFixed(1)]].map(([label, val]) => (
+                <div key={label} style={{ flex: 1, padding: '8px 4px', textAlign: 'center', borderRadius: 8, border: `1px solid ${COLORS.border}`, background: COLORS.navyMid }}>
+                  <div style={{ fontSize: 9, color: COLORS.muted, letterSpacing: 1, textTransform: 'uppercase', fontWeight: 700 }}>{label}</div>
+                  <div style={{ fontSize: 18, fontWeight: 900, color: label === 'Avg margin' ? (margin >= 0 ? '#4ade80' : '#f87171') : COLORS.gold }}>{val}</div>
+                </div>
+              ))}
+            </div>
+            <div style={{ borderRadius: 8, overflow: 'hidden', border: `1px solid ${COLORS.border}`, background: '#000' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                <thead><tr>
+                  <th style={{ ...th, textAlign: 'left' }}></th>
+                  <th style={th}>{(teamName || 'US').slice(0, 4)}</th>
+                  <th style={th}>Opp</th>
+                </tr></thead>
+                <tbody>
+                  {rows.map(([label, a, b]) => (
+                    <tr key={label}>
+                      <td style={{ ...td, textAlign: 'left', color: 'rgba(255,255,255,0.75)', fontWeight: 700, fontSize: 12 }}>{label}</td>
+                      <td style={{ ...td, color: COLORS.gold }}>{a}</td>
+                      <td style={td}>{b}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Season Leaders */}
       {playerAggregates.length > 0 && (() => {
         const top3 = (key) => [...playerAggregates].sort((a, b) => b[key] - a[key]).slice(0, 3);
