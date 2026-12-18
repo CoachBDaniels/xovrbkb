@@ -312,7 +312,7 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
               <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                 <thead><tr>
                   <th style={{ ...th, textAlign: 'left' }}></th>
-                  <th style={th}>{(teamName || 'US').slice(0, 4)}</th>
+                  <th style={th}>BWD</th>
                   <th style={th}>Opp</th>
                 </tr></thead>
                 <tbody>
