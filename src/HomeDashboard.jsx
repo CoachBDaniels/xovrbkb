@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from './supabaseClient';
 import { useTheme } from './ThemeContext';
-import { FinishedGameView, GAME_FORMAT_PRESETS, FormatPicker, STAT_DEFS, calcPts, calcEff, CourtSVG } from './GameReports';
+import { FinishedGameView, GAME_FORMAT_PRESETS, FormatPicker, STAT_DEFS, calcPts, calcEff, computePossessions, pointsOffTurnovers } from './GameReports';
 import { ActiveGame } from './GameScreen';
 
 // Only seasons whose name contains this text feed the home dashboard
@@ -16,7 +16,7 @@ function fmtDate(dateStr) {
 }
 
 export default function HomeDashboard({ team, role, onNavigateToTab }) {
-  const { colors: COLORS, logo, teamName, court, lane } = useTheme();
+  const { colors: COLORS, logo, teamName } = useTheme();
   const canEdit = role === 'head_coach' || role === 'assistant';
 
   const [loading, setLoading] = useState(true);
@@ -28,8 +28,6 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
   const [allGames, setAllGames] = useState([]);
   const [playerAggregates, setPlayerAggregates] = useState([]);
   const [statSheet, setStatSheet] = useState(null);
-  const [heatWho, setHeatWho] = useState('team');
-  const [heatMode, setHeatMode] = useState('pct');
 
   const [viewingGame, setViewingGame] = useState(null);
   const [activeGame, setActiveGame] = useState(null);
@@ -277,6 +275,16 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
           if (a > b) w++; else if (b > a) l++;
         });
         const n = fin.length;
+        // points off turnovers, from the play log (only games that have one)
+        let ptoUs = 0, ptoOpp = 0, ptoGames = 0;
+        fin.forEach(g => {
+          const ah = g.meta?.actionHistory;
+          if (!Array.isArray(ah) || ah.length === 0) return;
+          const recs = computePossessions(ah);
+          ptoUs += pointsOffTurnovers(recs, 'us').pts;
+          ptoOpp += pointsOffTurnovers(recs, 'opp').pts;
+          ptoGames++;
+        });
         const per = (v) => (v / n).toFixed(1);
         const pc = (m, a) => (a > 0 ? Math.round((m / a) * 100) + '%' : '—');
         const fg = (t) => ({ m: t['2PM'] + t['3PM'], a: t['2PM'] + t['3PM'] + t['2PA'] + t['3PA'] });
@@ -295,6 +303,7 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
           ['Steals', per(us['STL']), per(op['STL'])],
           ['Blocks', per(us['BS']), per(op['BS'])],
           ['Turnovers', per(us['TO']), per(op['TO'])],
+          ...(ptoGames > 0 ? [['Pts off turnovers', (ptoUs / ptoGames).toFixed(1), (ptoOpp / ptoGames).toFixed(1)]] : []),
           ['Fouls', per(us['PF']), per(op['PF'])],
         ];
         const th = { padding: '5px 8px', fontSize: 9, fontWeight: 800, color: COLORS.gold, letterSpacing: 1, textTransform: 'uppercase', textAlign: 'center', background: COLORS.navy };
@@ -327,73 +336,6 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
                   ))}
                 </tbody>
               </table>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* Season shot heat chart */}
-      {(() => {
-        const finished = allGames.filter(g => g.is_final && Array.isArray(g.shot_log));
-        const allShots = finished.flatMap(g => g.shot_log).filter(x => x && typeof x.x === 'number' && typeof x.y === 'number');
-        if (allShots.length === 0) return null;
-        const shots = allShots.filter(x => heatWho === 'opp' ? x.playerId === 'OPP' : heatWho === 'team' ? x.playerId !== 'OPP' : x.playerId === heatWho);
-        const COLS = 14, ROWS = 14;
-        const cells = {};
-        shots.forEach(x => {
-          const c = Math.min(COLS - 1, Math.max(0, Math.floor((x.x / 100) * COLS)));
-          const r = Math.min(ROWS - 1, Math.max(0, Math.floor((x.y / 100) * ROWS)));
-          const k = r * COLS + c;
-          cells[k] = cells[k] || { c, r, m: 0, a: 0 };
-          cells[k].a += 1;
-          if (x.make) cells[k].m += 1;
-        });
-        const list = Object.values(cells);
-        const maxA = Math.max(1, ...list.map(z => z.a));
-        const colorFor = (pct) => {
-          const t = Math.max(0, Math.min(1, (pct - 0.15) / 0.45));
-          return `hsl(${Math.round(t * 120)}, 85%, 50%)`;
-        };
-        const totalM = shots.filter(x => x.make).length;
-        const cw = 500 / COLS, ch = 470 / ROWS;
-        const chip = (active) => ({ padding: '6px 10px', borderRadius: 14, fontSize: 11, fontWeight: 700, cursor: 'pointer', border: `1px solid ${active ? COLORS.gold : COLORS.border}`, background: active ? COLORS.gold : COLORS.navyMid, color: active ? '#000' : COLORS.gold });
-        return (
-          <div style={{ marginBottom: 20 }}>
-            <div style={{ fontSize: 11, color: COLORS.gold, letterSpacing: 1, textTransform: 'uppercase', fontWeight: 700, marginBottom: 6 }}>Shot Heat Chart · season</div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8, alignItems: 'center' }}>
-              <button style={chip(heatWho === 'team')} onClick={() => setHeatWho('team')}>BWD</button>
-              <button style={chip(heatWho === 'opp')} onClick={() => setHeatWho('opp')}>Opponents</button>
-              <select value={['team', 'opp'].includes(heatWho) ? '' : heatWho} onChange={e => setHeatWho(e.target.value || 'team')}
-                style={{ padding: '6px 8px', borderRadius: 14, fontSize: 11, fontWeight: 700, background: COLORS.navyMid, color: COLORS.gold, border: `1px solid ${COLORS.border}` }}>
-                <option value="">Player…</option>
-                {playerAggregates.map(r => <option key={r.player.id} value={r.player.id}>#{r.player.number || '—'} {r.player.name}</option>)}
-              </select>
-              <span style={{ flex: 1 }} />
-              <button style={chip(heatMode === 'pct')} onClick={() => setHeatMode('pct')}>FG%</button>
-              <button style={chip(heatMode === 'vol')} onClick={() => setHeatMode('vol')}>Volume</button>
-            </div>
-            <div style={{ position: 'relative' }}>
-              <CourtSVG shots={[]} interactive={false} courtColor={court} laneColor={lane} />
-              <svg viewBox="0 0 500 470" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
-                <defs><filter id="heatblur" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="9" /></filter></defs>
-                <g filter="url(#heatblur)">
-                  {list.map(z => {
-                    const pct = z.m / z.a;
-                    const fill = heatMode === 'pct' ? colorFor(pct) : `hsl(${Math.round(40 - 40 * (z.a / maxA))}, 95%, 52%)`;
-                    const alpha = heatMode === 'pct' ? Math.min(0.85, 0.3 + z.a * 0.07) : 0.25 + 0.6 * (z.a / maxA);
-                    return <rect key={`${z.r}-${z.c}`} x={z.c * cw} y={z.r * ch} width={cw} height={ch} fill={fill} opacity={alpha} />;
-                  })}
-                </g>
-                {list.filter(z => z.a >= 4).map(z => (
-                  <text key={`t-${z.r}-${z.c}`} x={z.c * cw + cw / 2} y={z.r * ch + ch / 2 + 4} textAnchor="middle" fontSize="11" fontWeight="900" fill="#fff" stroke="#000" strokeWidth="0.6" paintOrder="stroke">
-                    {heatMode === 'pct' ? Math.round((z.m / z.a) * 100) + '%' : z.a}
-                  </text>
-                ))}
-              </svg>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6, fontSize: 10, color: COLORS.muted }}>
-              <span>{shots.length} shots · {totalM} made · {shots.length ? Math.round((totalM / shots.length) * 100) : 0}% FG</span>
-              <span>{heatMode === 'pct' ? '🔴 cold  →  🟢 hot (labels show cells with 4+ shots)' : 'Hotter color = more shots'}</span>
             </div>
           </div>
         );
