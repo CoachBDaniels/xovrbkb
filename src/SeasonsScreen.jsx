@@ -59,6 +59,7 @@ function GameEditorModal({ game, team, onClose, onSaved }) {
   const playerName = (id) => {
     if (id === 'OPP') return 'OPP';
     if (id === 'UNK') return '❓ Unknown';
+    if (id === 'TEAM') return 'TEAM';
     const p = players.find(p => p.id === id);
     return p ? `#${p.number || '—'} ${p.name}` : '#?';
   };
@@ -227,6 +228,7 @@ function GameEditorModal({ game, team, onClose, onSaved }) {
                           style={{ width: '100%', padding: '8px 10px', background: COLORS.navyDark, border: `1px solid ${COLORS.gold}`, borderRadius: 7, color: COLORS.gold, fontSize: 13, boxSizing: 'border-box' }}>
                           {players.map(p => <option key={p.id} value={p.id}>#{p.number || '—'} {p.name}</option>)}
                           <option value="UNK">❓ Unknown</option>
+                          <option value="TEAM">TEAM (team rebound)</option>
                           <option value="OPP">OPP (Opponent)</option>
                         </select>
                       </div>
