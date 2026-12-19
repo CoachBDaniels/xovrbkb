@@ -263,7 +263,7 @@ export function BoxScoreReport(props) {
   );
 }
 
-function BoxScoreReportInner({ team, teamName, logo, opponent, players, stats, minutesLog, checkInClock, onCourt, clockTotalSeconds, shotLog, court, lane, onClose, onPossessions }) {
+function BoxScoreReportInner({ team, teamName, logo, opponent, players, stats, minutesLog, checkInClock, onCourt, clockTotalSeconds, shotLog, court, lane, onClose, onPossessions, actionLog }) {
   // Print from a separate window so the live game page is never touched
   const handlePrint = () => {
     const el = document.getElementById('box-score-printable');
@@ -488,6 +488,71 @@ function BoxScoreReportInner({ team, teamName, logo, opponent, players, stats, m
               </tbody>
             </table>
           </div>
+          {/* Team stat box for this game (same numbers as the Home Screen team stats) */}
+          {(() => {
+            const keys = ['2PM', '2PA', '3PM', '3PA', 'FTM', 'FTA', 'O', 'D', 'AST', 'STL', 'TO', 'BS', 'PF'];
+            const us = {}, op = {};
+            keys.forEach(k => { us[k] = 0; op[k] = 0; });
+            Object.entries(stats || {}).forEach(([pid, st]) => {
+              const tgt = pid === 'OPP' ? op : us;
+              keys.forEach(k => { tgt[k] += (st && st[k]) || 0; });
+            });
+            const log = Array.isArray(actionLog) ? actionLog : [];
+            const hasLog = log.length > 0;
+            const adj = hasLog ? inferMissingRebounds(log) : { actions: [], added: { usO: 0, usD: 0, oppO: 0, oppD: 0 } };
+            const ad = adj.added;
+            const addedN = ad.usO + ad.usD + ad.oppO + ad.oppD;
+            const pts = (t) => t['2PM'] * 2 + t['3PM'] * 3 + t['FTM'];
+            const pc = (m, a) => (a > 0 ? Math.round((m / a) * 100) + '%' : '—');
+            const fg = (t) => pc(t['2PM'] + t['3PM'], t['2PM'] + t['3PM'] + t['2PA'] + t['3PA']);
+            const tp = (t) => pc(t['3PM'], t['3PM'] + t['3PA']);
+            const ft = (t) => pc(t['FTM'], t['FTM'] + t['FTA']);
+            const rows = [
+              ['Points', pts(us), pts(op)],
+              ['FG%', fg(us), fg(op)],
+              ['3P%', tp(us), tp(op)],
+              ['FT%', ft(us), ft(op)],
+              ['Rebounds', us['O'] + us['D'] + ad.usO + ad.usD, op['O'] + op['D'] + ad.oppO + ad.oppD],
+              ['Off. Rebounds', us['O'] + ad.usO, op['O'] + ad.oppO],
+              ['Def. Rebounds', us['D'] + ad.usD, op['D'] + ad.oppD],
+              ['Assists', us['AST'], op['AST']],
+              ['Steals', us['STL'], op['STL']],
+              ['Blocks', us['BS'], op['BS']],
+              ['Turnovers', us['TO'], op['TO']],
+            ];
+            if (hasLog) {
+              const recs = computePossessions(log);
+              const sc = secondChancePoints(adj.actions);
+              rows.push(['Pts off turnovers', pointsOffTurnovers(recs, 'us').pts, pointsOffTurnovers(recs, 'opp').pts]);
+              rows.push(['2nd-chance pts', sc.us, sc.opp]);
+            }
+            rows.push(['Fouls', us['PF'], op['PF']]);
+            const oppLabel = (opponent?.name || 'OPP').slice(0, 4).toUpperCase();
+            const thS = { padding: '6px 8px', fontSize: 10, fontWeight: 800, letterSpacing: 1, textTransform: 'uppercase', textAlign: 'center', background: '#1a3a6b', color: '#fff' };
+            const tdS = { padding: '6px 8px', fontSize: 13, fontWeight: 700, textAlign: 'center', borderTop: '1px solid #e2e8f0' };
+            return (
+              <div style={{ marginTop: 16 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: '#1a3a6b', marginBottom: 6 }}>Team Stats</div>
+                <table style={{ width: '100%', borderCollapse: 'collapse', border: '1px solid #cbd5e1' }}>
+                  <thead><tr>
+                    <th style={{ ...thS, textAlign: 'left' }}></th>
+                    <th style={thS}>BWD</th>
+                    <th style={thS}>{oppLabel}</th>
+                  </tr></thead>
+                  <tbody>
+                    {rows.map(([label, a, b], ri) => (
+                      <tr key={label} style={{ background: ri % 2 === 1 ? '#f0f4fa' : 'transparent' }}>
+                        <td style={{ ...tdS, textAlign: 'left', fontWeight: 600 }}>{label}</td>
+                        <td style={{ ...tdS, color: '#1a3a6b', fontWeight: 800 }}>{a}</td>
+                        <td style={tdS}>{b}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {addedN > 0 && <div style={{ marginTop: 4, fontSize: 10, color: '#666' }}>Rebounds include {addedN} untagged team rebound(s) found in the play log.</div>}
+              </div>
+            );
+          })()}
           {shotLog && shotLog.length > 0 && (
             <div style={{ display: 'flex', gap: 14, marginTop: 20 }}>
               <div style={{ flex: 1, minWidth: 0 }}>
@@ -1066,6 +1131,7 @@ export function FinishedGameView({ team, game, onBack }) {
           lane={lane}
           onClose={onBack}
           onPossessions={() => setShowPoss(true)}
+          actionLog={game.meta?.actionHistory || []}
         />
       )}
       {showPoss && (
