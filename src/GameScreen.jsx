@@ -754,6 +754,37 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
     setOnCourt(null);
   };
   const openSubs = () => { setShowSubs(true); setSubOutIds([]); setSubInIds([]); setSubMin(clockMinutes); setSubSec(clockSeconds); };
+  // Quick sub helper: jump straight to a lineup used earlier
+  const goToLineup = (ids) => {
+    setSubOutIds(onCourt.filter(id => !ids.includes(id)));
+    setSubInIds(ids.filter(id => !onCourt.includes(id)));
+  };
+  const quickLineups = (() => {
+    if (!onCourt) return [];
+    const keyOf = (ids) => [...ids].sort().join('|');
+    const cur = keyOf(onCourt);
+    const seen = new Set([cur]);
+    const out = [];
+    const add = (ids, label) => {
+      if (!ids || ids.length !== onCourt.length || !ids.every(id => players.some(p => p.id === id))) return;
+      const k = keyOf(ids);
+      if (seen.has(k)) return;
+      seen.add(k); out.push({ ids, label });
+    };
+    if (timeline.length > 0) add(timeline[0].onCourt, 'Starters');
+    for (let i = timeline.length - 1; i >= 0; i--) add(timeline[i].onCourt, null);
+    for (let i = lineupBook.length - 1; i >= 0; i--) add(lineupBook[i], null);
+    return out.slice(0, 6);
+  })();
+  // Bench tap: with a court player selected, that player goes out and the bench player comes in
+  const benchTap = (benchId) => {
+    const outId = (selectedPlayer && onCourt.includes(selectedPlayer)) ? selectedPlayer : null;
+    setShowSubs(true);
+    setSubOutIds(outId ? [outId] : []);
+    setSubInIds([benchId]);
+    setSubMin(clockMinutes); setSubSec(clockSeconds);
+    setSelectedPlayer(null);
+  };
   const toggleSubOut = (pid) => setSubOutIds(prev => prev.includes(pid) ? prev.filter(x=>x!==pid) : [...prev,pid]);
   const toggleSubIn = (pid) => setSubInIds(prev => prev.includes(pid) ? prev.filter(x=>x!==pid) : [...prev,pid]);
   const confirmSub = () => {
@@ -1162,6 +1193,25 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
         </div>
       </div>
 
+      {/* Bench: tap a court player, then a bench player to sub */}
+      {players.some(p => !onCourt.includes(p.id)) && (
+        <div style={{ marginBottom: 8 }}>
+          <div style={{ fontSize: 10, color: COLORS.muted, fontWeight: 700, marginBottom: 3 }}>
+            BENCH · {selectedPlayer && onCourt.includes(selectedPlayer) ? `tap who comes in for ${labelForPlayer(selectedPlayer)}` : 'select a court player, then tap a bench player to sub'}
+          </div>
+          <div style={{ display: 'flex', gap: 5, overflowX: 'auto', paddingBottom: 2 }}>
+            {players.filter(p => !onCourt.includes(p.id)).map(p => {
+              const armed = !!(selectedPlayer && onCourt.includes(selectedPlayer));
+              return (
+                <button key={p.id} onClick={() => benchTap(p.id)} style={{ flexShrink: 0, padding: '7px 10px', borderRadius: 8, border: armed ? `2px solid ${COLORS.green}` : `1px solid ${COLORS.border}`, background: armed ? COLORS.greenBg : COLORS.navyDark, color: COLORS.text, fontWeight: 800, fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                  #{p.number || '—'} {(p.name || '').split(' ')[0]}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 8 }}>
         {onBack && <button onClick={onBack} style={{ padding: '4px 10px', fontSize: 11, background: 'none', border: `1px solid ${COLORS.border}`, color: COLORS.muted, borderRadius: 6, cursor: 'pointer' }}>← {backLabel || 'Back'}</button>}
         <button onClick={() => { setPossView('game'); setShowPoss(true); }} style={{ marginLeft: 'auto', padding: '4px 10px', fontSize: 11, fontWeight: 800, background: 'none', border: `1px solid ${COLORS.gold}`, color: COLORS.gold, borderRadius: 6, cursor: 'pointer' }}>📈 Possessions</button>
@@ -1359,6 +1409,21 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
             <div style={{ marginBottom: 14 }}>
               <ClockSelect minutes={subMin} seconds={subSec} periodMinutes={periodMinutes} onChange={(m, s) => { setSubMin(m); setSubSec(s); }} COLORS={COLORS} />
             </div>
+            {quickLineups.length > 0 && (
+              <div style={{ marginBottom: 14 }}>
+                <div style={{ fontSize: 11, color: COLORS.gold, fontWeight: 800, marginBottom: 6, textTransform: 'uppercase' }}>One tap: switch to a lineup you used earlier</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  {quickLineups.map((q, qi) => {
+                    const nums = q.ids.map(id => { const pl = players.find(x => x.id === id); return pl ? (pl.number || '?') : '?'; });
+                    return (
+                      <button key={qi} onClick={() => goToLineup(q.ids)} style={{ padding: '8px 10px', borderRadius: 8, border: `1px solid ${COLORS.border}`, background: COLORS.navyDark, color: COLORS.text, fontWeight: 800, fontSize: 13, cursor: 'pointer', textAlign: 'left' }}>
+                        {q.label ? q.label + ' · ' : ''}{nums.join(' · ')}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div style={{ fontSize: 12, color: COLORS.muted, marginBottom: 6 }}>Sub OUT ({subOutIds.length} selected):</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
               {courtPlayers.map(p => <button key={p.id} onClick={() => toggleSubOut(p.id)} style={{ padding: '8px 10px', borderRadius: 8, border: subOutIds.includes(p.id)?`2px solid ${COLORS.red}`:`1px solid ${COLORS.border}`, background: subOutIds.includes(p.id)?COLORS.redBg:COLORS.navyDark, color: COLORS.text, cursor: 'pointer' }}>#{p.number||'—'} {p.name}{foulsFor(p.id) > 0 ? ` · PF ${foulsFor(p.id)}` : ''}</button>)}
