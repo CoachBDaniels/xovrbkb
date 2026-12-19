@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from './supabaseClient';
 import { useTheme } from './ThemeContext';
-import { FinishedGameView, GAME_FORMAT_PRESETS, FormatPicker, STAT_DEFS, calcPts, calcEff, computePossessions, pointsOffTurnovers } from './GameReports';
+import { FinishedGameView, GAME_FORMAT_PRESETS, FormatPicker, STAT_DEFS, calcPts, calcEff, computePossessions, pointsOffTurnovers, inferMissingRebounds, secondChancePoints } from './GameReports';
 import { ActiveGame } from './GameScreen';
 
 // Only seasons whose name contains this text feed the home dashboard
@@ -277,6 +277,18 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
         const n = fin.length;
         // points off turnovers, from the play log (only games that have one)
         let ptoUs = 0, ptoOpp = 0, ptoGames = 0;
+        // what the season looks like once untagged rebounds are filled in (not saved, just projected here)
+        const addT = { usO: 0, usD: 0, oppO: 0, oppD: 0 };
+        let scUs = 0, scOpp = 0, scGames = 0;
+        fin.forEach(g => {
+          const ah = g.meta?.actionHistory;
+          if (!Array.isArray(ah) || ah.length === 0) return;
+          const adj = inferMissingRebounds(ah);
+          Object.keys(addT).forEach(k => { addT[k] += adj.added[k]; });
+          const sc = secondChancePoints(adj.actions);
+          scUs += sc.us; scOpp += sc.opp; scGames++;
+        });
+        const addedAny = addT.usO + addT.usD + addT.oppO + addT.oppD > 0;
         fin.forEach(g => {
           const ah = g.meta?.actionHistory;
           if (!Array.isArray(ah) || ah.length === 0) return;
@@ -304,6 +316,12 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
           ['Blocks', per(us['BS']), per(op['BS'])],
           ['Turnovers', per(us['TO']), per(op['TO'])],
           ...(ptoGames > 0 ? [['Pts off turnovers', (ptoUs / ptoGames).toFixed(1), (ptoOpp / ptoGames).toFixed(1)]] : []),
+          ...(scGames > 0 ? [['2nd-chance pts', (scUs / scGames).toFixed(1), (scOpp / scGames).toFixed(1)]] : []),
+          ...(addedAny ? [
+            ['Reb w/ fixes', ((us['O'] + us['D'] + addT.usO + addT.usD) / n).toFixed(1), ((op['O'] + op['D'] + addT.oppO + addT.oppD) / n).toFixed(1)],
+            ['OReb w/ fixes', ((us['O'] + addT.usO) / n).toFixed(1), ((op['O'] + addT.oppO) / n).toFixed(1)],
+            ['DReb w/ fixes', ((us['D'] + addT.usD) / n).toFixed(1), ((op['D'] + addT.oppD) / n).toFixed(1)],
+          ] : []),
           ['Fouls', per(us['PF']), per(op['PF'])],
         ];
         const th = { padding: '5px 8px', fontSize: 9, fontWeight: 800, color: COLORS.gold, letterSpacing: 1, textTransform: 'uppercase', textAlign: 'center', background: COLORS.navy };
@@ -337,6 +355,12 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
                 </tbody>
               </table>
             </div>
+            {(scGames > 0 || addedAny) && (
+              <div style={{ marginTop: 6, fontSize: 10, color: COLORS.muted, lineHeight: 1.4 }}>
+                {scGames > 0 && <div>2nd-chance and turnover points use the {scGames} game{scGames === 1 ? '' : 's'} that have a play log. Second-chance points are points scored after that team's own offensive rebound, before the possession ends.</div>}
+                {addedAny && <div>"w/ fixes" rows add {addT.usO + addT.usD + addT.oppO + addT.oppD} untagged rebound(s) found in the play logs ({addT.usO + addT.usD} for us, {addT.oppO + addT.oppD} for opponents). They are projected only and not saved. Fix and save a game in Seasons to make them permanent.</div>}
+              </div>
+            )}
           </div>
         );
       })()}
