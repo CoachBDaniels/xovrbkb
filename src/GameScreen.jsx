@@ -81,6 +81,20 @@ function computePossessions(actions) {
   return recs;
 }
 
+// Points off turnovers: points a team scores on the possession right after the other team's turnover
+function pointsOffTurnovers(recs, sd, inView) {
+  const other = sd === 'us' ? 'opp' : 'us';
+  let tos = 0, pts = 0;
+  recs.forEach((r, j) => {
+    if (r.side !== other || r.result !== 'turnover') return;
+    if (inView && !inView(r.period)) return;
+    tos += 1;
+    const nx = recs[j + 1];
+    if (nx && nx.side === sd && nx.period === r.period) pts += nx.pts;
+  });
+  return { tos, pts };
+}
+
 // A "stop" is a possession by offSide that ends with no points. Three stops in a row (the other
 // team's possessions in between do not matter) is a "kill". Returns one entry per possession.
 function computeStops(recs, offSide) {
@@ -798,13 +812,14 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   );
 
   const oppDisplayName = opponent?.name || game.meta?.opponentName || 'OPP';
-  const ourAbbr = teamAbbr || (teamName || 'BWD').slice(0,4).toUpperCase();
+  const ourAbbr = 'BWD';
   const oppAbbr = opponent?.abbr || oppDisplayName.slice(0,4).toUpperCase();
   const courtPlayers = players.filter(p => onCourt.includes(p.id));
 
   const labelForPlayer = (pid) => {
     if (pid === 'OPP') return oppAbbr;
     if (pid === 'UNK') return '❓ Unknown';
+    if (pid === 'TEAM') return 'TEAM';
     const p = players.find(pl => pl.id === pid);
     return p ? `#${p.number||'—'} ${(p.name||'').split(' ')[0]}` : '#?';
   };
@@ -836,6 +851,8 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
   const boxStats = viewStats(boxView);
   const boxHasUnknown = Object.values(boxStats.UNK || {}).some(v => v > 0);
   const boxPlayers = boxHasUnknown ? [...players, { id: 'UNK', number: '?', name: 'Unknown' }] : players;
+  // did not play: no minutes, no stats, not on the floor
+  const finalDNP = (pid) => liveMinutesFor(pid) === 0 && !(onCourt || []).includes(pid) && Object.values(stats[pid] || {}).every(v => !v);
   const finalHasUnknown = Object.values(stats.UNK || {}).some(v => v > 0);
 
   // Possessions (built from the play log)
@@ -996,6 +1013,9 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
                 ))}
                 {!isAst && (
                   <button onClick={() => pickFollowUp('UNK', followUp.side === 'us' ? 'O' : 'D')} style={{ ...pickBtn, borderStyle: 'dashed', borderColor: '#f97316' }}>❓ Unknown<div style={{ fontSize: 10, color: COLORS.muted, fontWeight: 700 }}>{followUp.side === 'us' ? 'OFF REB' : 'DEF REB'}</div></button>
+                )}
+                {!isAst && (
+                  <button onClick={() => pickFollowUp('TEAM', followUp.side === 'us' ? 'O' : 'D')} style={{ ...pickBtn, gridColumn: '1 / -1', borderColor: COLORS.gold, background: COLORS.navy }}>🏀 TEAM REBOUND<div style={{ fontSize: 10, color: COLORS.muted, fontWeight: 700 }}>{followUp.side === 'us' ? 'out of bounds · we keep the ball' : 'out of bounds · we get the ball'}</div></button>
                 )}
                 {!isAst && (
                   <button onClick={() => pickFollowUp('OPP', followUp.side === 'us' ? 'D' : 'O')} style={{ ...pickBtn, borderColor: COLORS.red }}>{oppAbbr}<div style={{ fontSize: 10, color: COLORS.muted, fontWeight: 700 }}>{followUp.side === 'us' ? 'DEF REB' : 'OFF REB'}</div></button>
@@ -1449,6 +1469,41 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
                   </div>
                   {possView === 'game' && (() => { const cur = stopAgg('game', 'opp').current; return cur > 0 ? <div style={{ marginTop: 6, fontSize: 12, fontWeight: 800, color: cur >= 3 ? '#16a34a' : '#1a3a6b' }}>Current streak: {cur} stop{cur === 1 ? '' : 's'} in a row{cur >= 3 ? ' 🔥' : ''}</div> : null; })()}
 
+                  <div style={{ marginTop: 18, fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: '#1a3a6b', marginBottom: 6 }}>Points off turnovers</div>
+                  {(() => {
+                    const inV = (p) => periodInView(p, possView);
+                    const mine = pointsOffTurnovers(possRecs, 'us', inV);
+                    const theirs = pointsOffTurnovers(possRecs, 'opp', inV);
+                    const ppt = (o) => (o.tos > 0 ? (o.pts / o.tos).toFixed(2) : '—');
+                    const rowsPT = [
+                      [`${ourAbbr} (off ${oppAbbr.slice(0,4)} turnovers)`, mine],
+                      [`${oppAbbr.slice(0,4)} (off ${ourAbbr} turnovers)`, theirs],
+                    ];
+                    return (
+                      <>
+                        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                          <thead><tr>
+                            <th style={{ ...th, textAlign: 'left' }}>Team</th>
+                            <th style={th}>Turnovers forced</th>
+                            <th style={th}>Points off TOs</th>
+                            <th style={th}>Pts per TO</th>
+                          </tr></thead>
+                          <tbody>
+                            {rowsPT.map(([label, o], ri) => (
+                              <tr key={label} style={{ background: ri % 2 === 1 ? '#f0f4fa' : 'transparent' }}>
+                                <td style={{ ...td, textAlign: 'left', fontWeight: 700 }}>{label}</td>
+                                <td style={td}>{o.tos}</td>
+                                <td style={{ ...td, fontWeight: 900, color: '#1a3a6b' }}>{o.pts}</td>
+                                <td style={td}>{ppt(o)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        <div style={{ marginTop: 6, fontSize: 11, color: '#666' }}>Points scored on the possession immediately after the other team's turnover (including steals), counting any free throws on that possession.</div>
+                      </>
+                    );
+                  })()}
+
                   <div style={{ marginTop: 18, fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: '#1a3a6b', marginBottom: 6 }}>Lineups</div>
                   {(() => {
                     const rows = lineupRows(possView);
@@ -1605,7 +1660,7 @@ export function ActiveGame({ team, game, onSaved, onBack, backLabel }) {
             <div style={{ color: COLORS.muted, marginBottom: 16, fontSize: 13 }}>Timeouts used: {ourAbbr.slice(0,4)} {toUsed('us')} · {oppAbbr.slice(0,4)} {toUsed('opp')}</div>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, marginBottom: 20 }}>
               <thead><tr style={{ background: COLORS.navy, color: COLORS.text }}><th style={{ padding: 6, textAlign: 'left' }}>Player</th><th style={{ padding: 6 }}>MIN</th><th style={{ padding: 6 }}>PTS</th><th style={{ padding: 6 }}>PF</th><th style={{ padding: 6 }}>EFF</th></tr></thead>
-              <tbody>{[...players, ...(finalHasUnknown ? [{ id: 'UNK', number: '?', name: 'Unknown' }] : [])].map(p => (<tr key={p.id} style={{ borderBottom: '1px solid #ddd' }}><td style={{ padding: 6 }}>#{p.number||'—'} {p.name}</td><td style={{ padding: 6, textAlign: 'center' }}>{fmtMin(liveMinutesFor(p.id))}</td><td style={{ padding: 6, textAlign: 'center' }}>{calcPts(statsFor(p.id))}</td><td style={{ padding: 6, textAlign: 'center' }}>{foulsFor(p.id)}</td><td style={{ padding: 6, textAlign: 'center', fontWeight: 700, color: calcEff(statsFor(p.id))>=0?COLORS.green:COLORS.red }}>{calcEff(statsFor(p.id))>=0?'+':''}{calcEff(statsFor(p.id))}</td></tr>))}</tbody>
+              <tbody>{[...players, ...(finalHasUnknown ? [{ id: 'UNK', number: '?', name: 'Unknown' }] : [])].filter(p => !finalDNP(p.id)).map(p => (<tr key={p.id} style={{ borderBottom: '1px solid #ddd' }}><td style={{ padding: 6 }}>#{p.number||'—'} {p.name}</td><td style={{ padding: 6, textAlign: 'center' }}>{fmtMin(liveMinutesFor(p.id))}</td><td style={{ padding: 6, textAlign: 'center' }}>{calcPts(statsFor(p.id))}</td><td style={{ padding: 6, textAlign: 'center' }}>{foulsFor(p.id)}</td><td style={{ padding: 6, textAlign: 'center', fontWeight: 700, color: calcEff(statsFor(p.id))>=0?COLORS.green:COLORS.red }}>{calcEff(statsFor(p.id))>=0?'+':''}{calcEff(statsFor(p.id))}</td></tr>))}{players.filter(p => finalDNP(p.id)).map(p => (<tr key={'dnp-'+p.id} style={{ borderBottom: '1px solid #ddd', color: '#8a94a6' }}><td style={{ padding: 6 }}>#{p.number||'—'} {p.name}</td><td colSpan={4} style={{ padding: 6, fontStyle: 'italic' }}>DNP</td></tr>))}</tbody>
             </table>
             <CourtSVG shots={shotLog.filter(s=>s.playerId!=='OPP')} interactive={false} courtColor={court} laneColor={lane} />
           </div>
