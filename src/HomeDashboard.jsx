@@ -309,19 +309,15 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
           ['FG%', pcOf(fg, us), pcOf(fg, op)],
           ['3P%', pcOf(tp, us), pcOf(tp, op)],
           ['FT%', pcOf(ft, us), pcOf(ft, op)],
-          ['Rebounds', per(us['O'] + us['D']), per(op['O'] + op['D'])],
-          ['Off. Rebounds', per(us['O']), per(op['O'])],
+          ['Rebounds', per(us['O'] + us['D'] + addT.usO + addT.usD), per(op['O'] + op['D'] + addT.oppO + addT.oppD)],
+          ['Off. Rebounds', per(us['O'] + addT.usO), per(op['O'] + addT.oppO)],
+          ['Def. Rebounds', per(us['D'] + addT.usD), per(op['D'] + addT.oppD)],
           ['Assists', per(us['AST']), per(op['AST'])],
           ['Steals', per(us['STL']), per(op['STL'])],
           ['Blocks', per(us['BS']), per(op['BS'])],
           ['Turnovers', per(us['TO']), per(op['TO'])],
           ...(ptoGames > 0 ? [['Pts off turnovers', (ptoUs / ptoGames).toFixed(1), (ptoOpp / ptoGames).toFixed(1)]] : []),
           ...(scGames > 0 ? [['2nd-chance pts', (scUs / scGames).toFixed(1), (scOpp / scGames).toFixed(1)]] : []),
-          ...(addedAny ? [
-            ['Reb w/ fixes', ((us['O'] + us['D'] + addT.usO + addT.usD) / n).toFixed(1), ((op['O'] + op['D'] + addT.oppO + addT.oppD) / n).toFixed(1)],
-            ['OReb w/ fixes', ((us['O'] + addT.usO) / n).toFixed(1), ((op['O'] + addT.oppO) / n).toFixed(1)],
-            ['DReb w/ fixes', ((us['D'] + addT.usD) / n).toFixed(1), ((op['D'] + addT.oppD) / n).toFixed(1)],
-          ] : []),
           ['Fouls', per(us['PF']), per(op['PF'])],
         ];
         const th = { padding: '5px 8px', fontSize: 9, fontWeight: 800, color: COLORS.gold, letterSpacing: 1, textTransform: 'uppercase', textAlign: 'center', background: COLORS.navy };
@@ -358,7 +354,7 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
             {(scGames > 0 || addedAny) && (
               <div style={{ marginTop: 6, fontSize: 10, color: COLORS.muted, lineHeight: 1.4 }}>
                 {scGames > 0 && <div>2nd-chance and turnover points use the {scGames} game{scGames === 1 ? '' : 's'} that have a play log. Second-chance points are points scored after that team's own offensive rebound, before the possession ends.</div>}
-                {addedAny && <div>"w/ fixes" rows add {addT.usO + addT.usD + addT.oppO + addT.oppD} untagged rebound(s) found in the play logs ({addT.usO + addT.usD} for us, {addT.oppO + addT.oppD} for opponents). They are projected only and not saved. Fix and save a game in Seasons to make them permanent.</div>}
+                {addedAny && <div>Rebound rows include {addT.usO + addT.usD + addT.oppO + addT.oppD} untagged team rebound(s) found in the play logs ({addT.usO + addT.usD} for us, {addT.oppO + addT.oppD} for opponents). Those are added here only. Fix and save a game in Seasons to make them permanent.</div>}
               </div>
             )}
           </div>
