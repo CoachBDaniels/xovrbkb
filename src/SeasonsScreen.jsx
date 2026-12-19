@@ -27,6 +27,29 @@ function calcPts(s) {
   return ((s['2PM'] || 0) * 2) + ((s['3PM'] || 0) * 3) + (s['FTM'] || 0);
 }
 
+// Finds missed shots followed by another shot with no rebound tagged in between.
+// Same team shoots next: the ball went out off the defense, so it was an offensive team rebound.
+// Other team shoots next: the ball went out off the shooter, so it was a defensive team rebound.
+function findMissingRebounds(actions) {
+  const sideOf = (a) => (a.playerId === 'OPP' ? 'opp' : 'us');
+  const isShot = (k) => k === '2PA' || k === '3PA' || k === '2PM' || k === '3PM';
+  const stops = new Set(['O', 'D', 'TO', 'STL', 'FTM', 'FTA']);
+  const found = [];
+  for (let i = 0; i < actions.length; i++) {
+    const a = actions[i];
+    if (a.key !== '2PA' && a.key !== '3PA') continue;
+    const sd = sideOf(a);
+    for (let j = i + 1; j < actions.length; j++) {
+      const b = actions[j];
+      if ((b.period || 1) !== (a.period || 1)) break;
+      if (isShot(b.key)) { found.push({ idx: i, side: sd, kind: sideOf(b) === sd ? 'O' : 'D' }); break; }
+      if (stops.has(b.key)) break;
+      if (b.key === 'PF' && sideOf(b) === sd) break;
+    }
+  }
+  return found;
+}
+
 function GameEditorModal({ game, team, onClose, onSaved }) {
   const { colors: COLORS } = useTheme();
   const [players, setPlayers] = useState([]);
@@ -39,6 +62,7 @@ function GameEditorModal({ game, team, onClose, onSaved }) {
   const [editPlayer, setEditPlayer] = useState('');
   const [editKey, setEditKey] = useState('');
   const [selectedPlayer, setSelectedPlayer] = useState(null);
+  const [fixPreview, setFixPreview] = useState(null);
 
   const isEventMode = actionHistory !== null && actionHistory.length > 0;
 
@@ -90,6 +114,28 @@ function GameEditorModal({ game, team, onClose, onSaved }) {
     setTimeline(prev => prev.map(t => t.at > idx ? { ...t, at: t.at - 1 } : t));
     setTimeoutLog(prev => prev.map(t => (t.at != null && t.at > idx) ? { ...t, at: t.at - 1 } : t));
     setEditingIdx(null);
+  };
+
+  // Insert a team rebound right after each missed shot that was followed by another shot with no rebound
+  const applyRebFix = () => {
+    const list = fixPreview || [];
+    if (list.length === 0) { setFixPreview(null); return; }
+    let next = [...actionHistory];
+    let tl = [...timeline];
+    let to = [...timeoutLog];
+    [...list].sort((x, y) => y.idx - x.idx).forEach(f => {
+      const miss = next[f.idx];
+      const rebSide = f.kind === 'O' ? f.side : (f.side === 'opp' ? 'us' : 'opp');
+      const reb = { playerId: rebSide === 'opp' ? 'OPP' : 'TEAM', key: f.kind, loggedShot: false, sid: null, period: miss.period, min: miss.min, sec: miss.sec, lu: miss.lu != null ? miss.lu : null };
+      next = [...next.slice(0, f.idx + 1), reb, ...next.slice(f.idx + 1)];
+      tl = tl.map(t => t.at > f.idx ? { ...t, at: t.at + 1 } : t);
+      to = to.map(t => (t.at != null && t.at > f.idx) ? { ...t, at: t.at + 1 } : t);
+    });
+    setActionHistory(next);
+    setTimeline(tl);
+    setTimeoutLog(to);
+    setStats(rebuildStats(next));
+    setFixPreview(null);
   };
 
   const adjustStat = (playerId, key, delta) => {
@@ -151,6 +197,32 @@ function GameEditorModal({ game, team, onClose, onSaved }) {
             ? '📋 Event log — tap Edit on any row to reassign the player or stat'
             : '📊 Direct edit — tap + / − to adjust any stat per player'}
         </div>
+
+        {isEventMode && (
+          <div style={{ marginBottom: 10, padding: 10, borderRadius: 8, border: `1px dashed ${COLORS.gold}` }}>
+            {fixPreview === null ? (
+              <button onClick={() => setFixPreview(findMissingRebounds(actionHistory))}
+                style={{ width: '100%', padding: '8px 0', background: 'none', border: 'none', color: COLORS.gold, fontWeight: 800, fontSize: 12, cursor: 'pointer' }}>
+                🔧 Find missing rebounds (missed shot, then another shot, no rebound tagged)
+              </button>
+            ) : fixPreview.length === 0 ? (
+              <div style={{ fontSize: 12, color: COLORS.muted, textAlign: 'center' }}>
+                None found in this game.
+                <button onClick={() => setFixPreview(null)} style={{ marginLeft: 10, background: 'none', border: `1px solid ${COLORS.border}`, borderRadius: 6, color: COLORS.gold, padding: '3px 8px', cursor: 'pointer' }}>OK</button>
+              </div>
+            ) : (
+              <div>
+                <div style={{ fontSize: 12, color: COLORS.text, marginBottom: 8 }}>
+                  Found <b>{fixPreview.length}</b>: for us {fixPreview.filter(f => f.kind === 'O' && f.side === 'us').length} offensive + {fixPreview.filter(f => f.kind === 'D' && f.side === 'opp').length} defensive team rebound(s); for the opponent {fixPreview.filter(f => f.kind === 'O' && f.side === 'opp').length} offensive + {fixPreview.filter(f => f.kind === 'D' && f.side === 'us').length} defensive. Adding them puts a team rebound right after each of those missed shots (tag numbers: {fixPreview.map(f => f.idx + 1).join(', ')}). Nothing is saved until you tap Save.
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button onClick={applyRebFix} style={{ flex: 1, padding: '8px 0', background: COLORS.gold, color: '#000', border: 'none', borderRadius: 7, fontWeight: 800, cursor: 'pointer' }}>Add {fixPreview.length} rebound{fixPreview.length === 1 ? '' : 's'}</button>
+                  <button onClick={() => setFixPreview(null)} style={{ flex: 1, padding: '8px 0', background: 'none', color: COLORS.gold, border: `1px solid ${COLORS.border}`, borderRadius: 7, fontWeight: 700, cursor: 'pointer' }}>Cancel</button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {isEventMode && (
           <div>
