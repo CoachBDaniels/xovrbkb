@@ -586,6 +586,70 @@ export function pointsOffTurnovers(recs, sd, inView) {
   return { tos, pts };
 }
 
+// Rebounds that were never tagged: a missed shot followed by another shot with no rebound, turnover,
+// steal or free throw in between. Same team shoots again -> offensive team rebound; other team shoots
+// -> defensive team rebound. Returns the play log with those rebounds inserted, plus the counts.
+export function inferMissingRebounds(actions) {
+  const sideOf = (a) => (a.playerId === 'OPP' ? 'opp' : 'us');
+  const isShot = (k) => k === '2PA' || k === '3PA' || k === '2PM' || k === '3PM';
+  const stops = new Set(['O', 'D', 'TO', 'STL', 'FTM', 'FTA']);
+  const added = { usO: 0, usD: 0, oppO: 0, oppD: 0 };
+  const out = [];
+  for (let i = 0; i < actions.length; i++) {
+    const a = actions[i];
+    out.push(a);
+    if (a.key !== '2PA' && a.key !== '3PA') continue;
+    const sd = sideOf(a);
+    for (let j = i + 1; j < actions.length; j++) {
+      const b = actions[j];
+      if ((b.period || 1) !== (a.period || 1)) break;
+      if (isShot(b.key)) {
+        const kind = sideOf(b) === sd ? 'O' : 'D';
+        const rebSide = kind === 'O' ? sd : (sd === 'opp' ? 'us' : 'opp');
+        added[rebSide + kind] += 1;
+        out.push({ playerId: rebSide === 'opp' ? 'OPP' : 'TEAM', key: kind, period: a.period, min: a.min, sec: a.sec, inferred: true });
+        break;
+      }
+      if (stops.has(b.key)) break;
+      if (b.key === 'PF' && sideOf(b) === sd) break;
+    }
+  }
+  return { actions: out, added };
+}
+
+// Second-chance points: points a team scores after its own offensive rebound, until that possession ends.
+export function secondChancePoints(actions) {
+  const sideOf = (a) => (a.playerId === 'OPP' ? 'opp' : 'us');
+  const pts = { us: 0, opp: 0 };
+  let flag = null;       // team currently on a second-chance possession
+  let andOne = null;     // team that just made a basket (free throw right after still counts)
+  actions.forEach(a => {
+    const sd = sideOf(a);
+    const k = a.key;
+    if (k === 'O') { flag = sd; andOne = null; return; }
+    if (k === 'D') { flag = null; andOne = null; return; }
+    if (k === 'PF' || k === 'AST' || k === 'BS' || k === 'DF' || k === 'CHG_taken' || k === 'AP') return;
+    if (k === 'FTM') {
+      if (flag === sd || andOne === sd) pts[sd] += 1;
+      return;
+    }
+    if (k === 'FTA') return;
+    if (k === '2PM' || k === '3PM') {
+      if (flag === sd) pts[sd] += k === '3PM' ? 3 : 2;
+      andOne = sd;
+      flag = null;
+      return;
+    }
+    if (k === '2PA' || k === '3PA') {
+      andOne = null;
+      if (flag && flag !== sd) flag = null;
+      return;
+    }
+    if (k === 'TO' || k === 'STL') { flag = null; andOne = null; return; }
+  });
+  return pts;
+}
+
 // A "stop" is a possession by offSide that ends with no points. Three stops in a row (the other
 // team's possessions in between do not matter) is a "kill". Returns one entry per possession.
 function computeStops(recs, offSide) {
