@@ -306,8 +306,11 @@ function BoxScoreReportInner({ team, teamName, logo, opponent, players, stats, m
   const team3pa = team3pm + sumOurs('3PA');
   const teamFtm = sumOurs('FTM');
   const teamFta = teamFtm + sumOurs('FTA');
-  const teamOreb = sumOurs('O');
-  const teamDreb = sumOurs('D');
+  // team rebounds (ball out of bounds, no individual credited) are kept under the id TEAM
+  const teamRebO = statsFor('TEAM')['O'] || 0;
+  const teamRebD = statsFor('TEAM')['D'] || 0;
+  const teamOreb = sumOurs('O') + teamRebO;
+  const teamDreb = sumOurs('D') + teamRebD;
   const teamAst = sumOurs('AST');
   const teamStl = sumOurs('STL');
   const teamBlk = sumOurs('BS');
@@ -427,6 +430,16 @@ function BoxScoreReportInner({ team, teamName, logo, opponent, players, stats, m
                     </tr>
                   );
                 })}
+                {(teamRebO + teamRebD) > 0 && (
+                  <tr style={{ color: '#555', fontStyle: 'italic' }}>
+                    <td style={td}></td>
+                    <td style={{ ...td, textAlign: 'left', fontWeight: 600 }}>Team</td>
+                    <td style={td} colSpan={7}></td>
+                    <td style={td}>{teamRebO}</td>
+                    <td style={td}>{teamRebD}</td>
+                    <td style={td} colSpan={10}></td>
+                  </tr>
+                )}
                 <tr style={{ background: '#1a3a6b', color: '#fff', fontWeight: 700 }}>
                   <td style={{ ...td, color: '#fff' }} colSpan={3}>{(teamName || 'TEAM').toUpperCase()}</td>
                   <td style={{ ...td, color: '#fff' }}>{teamPts}</td>
@@ -502,7 +515,7 @@ function BoxScoreReportInner({ team, teamName, logo, opponent, players, stats, m
 // Builds a list of finished possessions from the play log (no extra tagging needed).
 // A possession ends on: a made shot, a missed shot that is not rebounded by the shooting team,
 // a turnover (or steal), or a free-throw trip. Offensive rebounds keep the possession alive.
-function computePossessions(actions) {
+export function computePossessions(actions) {
   const side = (a) => (a.playerId === 'OPP' ? 'opp' : 'us');
   const other = (x) => (x === 'us' ? 'opp' : 'us');
   const isFT = (k) => k === 'FTM' || k === 'FTA';
@@ -557,6 +570,20 @@ function computePossessions(actions) {
     i++;
   }
   return recs;
+}
+
+// Points off turnovers: points a team scores on the possession right after the other team's turnover
+export function pointsOffTurnovers(recs, sd, inView) {
+  const other = sd === 'us' ? 'opp' : 'us';
+  let tos = 0, pts = 0;
+  recs.forEach((r, j) => {
+    if (r.side !== other || r.result !== 'turnover') return;
+    if (inView && !inView(r.period)) return;
+    tos += 1;
+    const nx = recs[j + 1];
+    if (nx && nx.side === sd && nx.period === r.period) pts += nx.pts;
+  });
+  return { tos, pts };
 }
 
 // A "stop" is a possession by offSide that ends with no points. Three stops in a row (the other
@@ -762,6 +789,41 @@ export function PossessionsReport({ game, players, opponent, teamName, onClose }
                     </table>
                   </div>
                   {possView === 'game' && (() => { const cur = stopAgg('game', 'opp').current; return cur > 0 ? <div style={{ marginTop: 6, fontSize: 12, fontWeight: 800, color: cur >= 3 ? '#16a34a' : '#1a3a6b' }}>Current streak: {cur} stop{cur === 1 ? '' : 's'} in a row{cur >= 3 ? ' 🔥' : ''}</div> : null; })()}
+
+                  <div style={{ marginTop: 18, fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: '#1a3a6b', marginBottom: 6 }}>Points off turnovers</div>
+                  {(() => {
+                    const inV = (p) => periodInView(p, possView);
+                    const mine = pointsOffTurnovers(possRecs, 'us', inV);
+                    const theirs = pointsOffTurnovers(possRecs, 'opp', inV);
+                    const ppt = (o) => (o.tos > 0 ? (o.pts / o.tos).toFixed(2) : '—');
+                    const rowsPT = [
+                      [`${ourAbbr} (off ${oppAbbr.slice(0,4)} turnovers)`, mine],
+                      [`${oppAbbr.slice(0,4)} (off ${ourAbbr} turnovers)`, theirs],
+                    ];
+                    return (
+                      <>
+                        <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                          <thead><tr>
+                            <th style={{ ...th, textAlign: 'left' }}>Team</th>
+                            <th style={th}>Turnovers forced</th>
+                            <th style={th}>Points off TOs</th>
+                            <th style={th}>Pts per TO</th>
+                          </tr></thead>
+                          <tbody>
+                            {rowsPT.map(([label, o], ri) => (
+                              <tr key={label} style={{ background: ri % 2 === 1 ? '#f0f4fa' : 'transparent' }}>
+                                <td style={{ ...td, textAlign: 'left', fontWeight: 700 }}>{label}</td>
+                                <td style={td}>{o.tos}</td>
+                                <td style={{ ...td, fontWeight: 900, color: '#1a3a6b' }}>{o.pts}</td>
+                                <td style={td}>{ppt(o)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        <div style={{ marginTop: 6, fontSize: 11, color: '#666' }}>Points scored on the possession immediately after the other team's turnover (including steals), counting any free throws on that possession.</div>
+                      </>
+                    );
+                  })()}
 
                   <div style={{ marginTop: 18, fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: 1, color: '#1a3a6b', marginBottom: 6 }}>Lineups</div>
                   {(() => {
