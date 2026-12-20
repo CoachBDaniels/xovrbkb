@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from './supabaseClient';
 import { useTheme } from './ThemeContext';
-import GameReportScreen from './GameReportScreen';
-import { FinishedGameView, GAME_FORMAT_PRESETS, FormatPicker, STAT_DEFS, calcPts, calcEff, computePossessions, pointsOffTurnovers, inferMissingRebounds, secondChancePoints } from './GameReports';
+import { GameReportScreen, FinishedGameView, GAME_FORMAT_PRESETS, FormatPicker, STAT_DEFS, calcPts, calcEff, computePossessions, pointsOffTurnovers, inferMissingRebounds, secondChancePoints } from './GameReports';
 import { ActiveGame } from './GameScreen';
 
 // Only seasons whose name contains this text feed the home dashboard
