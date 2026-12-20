@@ -134,6 +134,14 @@ input, select, textarea { background-image: linear-gradient(180deg, ${rgba([255,
 input:focus, select:focus, textarea:focus { outline: none; border-color: ${rgba(gold, 0.8)} !important; box-shadow: 0 0 0 3px ${rgba(gold, 0.18)}; }
 button:focus-visible { outline: 2px solid ${rgba(gold, 0.75)}; outline-offset: 2px; }
 
+/* second pass: soften the heavy parts */
+[style*="background: rgb(0, 0, 0)"], [style*="background-color: rgb(0, 0, 0)"] { background-color: rgba(6, 10, 22, 0.55) !important; }
+[style*="2px solid ${G}"] { border-width: 1px !important; border-color: ${rgba(gold, 0.45)} !important; }
+[style*="2px solid"]:not([style*="2px solid ${G}"]):not([style*="border-bottom"]):not([style*="border-top"]):not([style*="border-left"]):not([style*="border-right"]) { border-width: 1.5px !important; }
+[style*="letter-spacing"] { letter-spacing: 0.07em !important; }
+table tr + tr td, table tr + tr th { border-top-color: rgba(255,255,255,0.07) !important; }
+td, th { border-color: rgba(255,255,255,0.07) !important; }
+
 /* tables read cleaner */
 table { border-collapse: collapse; }
 
