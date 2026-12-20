@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from './supabaseClient';
 import { useTheme } from './ThemeContext';
+import GameReportScreen from './GameReportScreen';
 import { FinishedGameView, GAME_FORMAT_PRESETS, FormatPicker, STAT_DEFS, calcPts, calcEff, computePossessions, pointsOffTurnovers, inferMissingRebounds, secondChancePoints } from './GameReports';
 import { ActiveGame } from './GameScreen';
 
@@ -30,6 +31,7 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
   const [statSheet, setStatSheet] = useState(null);
 
   const [viewingGame, setViewingGame] = useState(null);
+  const [reportGame, setReportGame] = useState(null);
   const [activeGame, setActiveGame] = useState(null);
   const [pickingFormatFor, setPickingFormatFor] = useState(null);
   const [pickedFormat, setPickedFormat] = useState(GAME_FORMAT_PRESETS[0]);
@@ -127,6 +129,9 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
     return allGames.find(g => g.opponents?.name === entry.opponents?.name && g.meta?.date === entry.date) || null;
   };
 
+  if (reportGame) {
+    return <GameReportScreen team={team} game={reportGame} onBack={() => setReportGame(null)} />;
+  }
   if (viewingGame) {
     return <FinishedGameView team={team} game={viewingGame} onBack={() => { setViewingGame(null); loadDashboard(); }} />;
   }
@@ -215,7 +220,12 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
           emptyMessage="No games played yet."
           items={recentGames.map(g => ({
             key: g.id,
-            render: () => <MiniScoreboard game={g} onTap={() => setViewingGame(g)} showFinal={true} />,
+            render: () => (
+              <div>
+                <MiniScoreboard game={g} onTap={() => setViewingGame(g)} showFinal={true} />
+                <button onClick={() => setReportGame(g)} style={{ width: '100%', marginTop: 6, padding: '7px 0', background: 'rgba(255,255,255,0.07)', border: 'none', borderRadius: 999, color: COLORS.gold, fontSize: 11, fontWeight: 800, letterSpacing: 0.6, cursor: 'pointer' }}>REPORT</button>
+              </div>
+            ),
           }))}
         />
       </div>
