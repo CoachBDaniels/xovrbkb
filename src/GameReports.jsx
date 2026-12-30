@@ -1927,6 +1927,98 @@ h1 { font-size: 22px; margin: 0 0 4px; } .sub { color: #9db3d4; margin-bottom: 1
 
 const RATING_COLOR = { Super: '#4ade80', Good: '#a3e635', Okay: '#fbbf24', 'Needs work': '#f87171' };
 
+// ---- Heat zone shot map: 14 zones colored by FG%, plus a dot view ----
+const ZONE_DEFS = [
+  { k: 'cL', d: 'M0 0H183V402H0Z', cx: 91, cy: 201, e: 36 },
+  { k: 'A', d: 'M183 0H390V252H183Z', cx: 286, cy: 126, e: 50 },
+  { k: 'B', d: 'M390 0H575V252H390Z', cx: 482, cy: 126, e: 50 },
+  { k: 'C', d: 'M575 0H759V252H575Z', cx: 667, cy: 126, e: 50 },
+  { k: 'D', d: 'M759 0H967V252H759Z', cx: 863, cy: 126, e: 50 },
+  { k: 'cR', d: 'M967 0H1150V402H967Z', cx: 1058, cy: 201, e: 36 },
+  { k: 'H', d: 'M183 252H390V623A423 423 0 0 1 183 402Z', cx: 288, cy: 400, e: 50 },
+  { k: 'E', d: 'M390 252H575V471H390Z', cx: 482, cy: 361, e: 50 },
+  { k: 'F', d: 'M575 252H759V471H575Z', cx: 667, cy: 361, e: 50 },
+  { k: 'I', d: 'M759 252H967V402A423 423 0 0 1 759 623Z', cx: 862, cy: 400, e: 50 },
+  { k: 'G', d: 'M390 471H759V623A423 423 0 0 1 390 623Z', cx: 575, cy: 548, e: 50 },
+  { k: 'w3L', d: 'M0 402H183A423 423 0 0 0 390 623V804H0Z', cx: 170, cy: 640, e: 36 },
+  { k: 'c3', d: 'M390 623A423 423 0 0 0 759 623V804H390Z', cx: 575, cy: 740, e: 36 },
+  { k: 'w3R', d: 'M967 402A423 423 0 0 1 759 623V804H1150V402Z', cx: 980, cy: 640, e: 36 },
+];
+function zone14(s) {
+  const x = s.x * 5, y = s.y * 4.7;
+  const three = typeof s.statKey === 'string' && s.statKey.startsWith('3');
+  if (three) {
+    if (y <= 175) return x < 250 ? 'cL' : 'cR';
+    if (x < 170) return 'w3L';
+    if (x > 330) return 'w3R';
+    return 'c3';
+  }
+  if (x < 170) return y < 110 ? 'A' : 'H';
+  if (x > 330) return y < 110 ? 'D' : 'I';
+  if (y > 200) return 'G';
+  if (x < 250) return y < 110 ? 'B' : 'E';
+  return y < 110 ? 'C' : 'F';
+}
+function zoneStyle(m, a, e) {
+  if (!a) return { bg: '#262626', fg: '#8b8b8b', sub: '#6f6f6f' };
+  const d = (m / a) * 100 - e;
+  if (d >= 5) return { bg: '#78e6bc', fg: '#0b1f17', sub: '#2c4a3d' };
+  if (d >= -5) return { bg: '#2f5a48', fg: '#ffffff', sub: '#b9d3c7' };
+  if (d >= -12) return { bg: '#f3b3b3', fg: '#1a1a1a', sub: '#5b4747' };
+  if (d >= -25) return { bg: '#ed807c', fg: '#ffffff', sub: '#ffe0de' };
+  return { bg: '#e84e48', fg: '#ffffff', sub: '#ffd6d3' };
+}
+export function ShotMap({ shots, title }) {
+  const { colors: C, court, lane } = useTheme();
+  const [mode, setMode] = useState('zones');
+  const good = (shots || []).filter(s => typeof s.x === 'number' && typeof s.y === 'number');
+  const z = {};
+  ZONE_DEFS.forEach(d => { z[d.k] = { m: 0, a: 0 }; });
+  good.forEach(s => { const k = zone14(s); z[k].a += 1; if (s.make) z[k].m += 1; });
+  return (
+    <div style={{ background: '#141414', borderRadius: 18, padding: '14px 12px 12px', border: '1px solid rgba(255,255,255,0.08)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '0 4px 12px', gap: 8 }}>
+        <div style={{ fontSize: 17, fontWeight: 800, color: '#fff', letterSpacing: -0.3 }}>{title || 'Shooting by area'}</div>
+        <div style={{ display: 'flex', gap: 2, padding: 3, background: '#2b2b2b', borderRadius: 12 }}>
+          {[['zones', 'Zones'], ['shots', 'Shots']].map(([k, l]) => (
+            <button key={k} onClick={() => setMode(k)} style={{ padding: '6px 14px', border: 'none', borderRadius: 9, fontSize: 12, fontWeight: 600, background: mode === k ? '#111' : 'transparent', color: mode === k ? '#fff' : '#9a9a9a', cursor: 'pointer', boxShadow: 'none' }}>{l}</button>
+          ))}
+        </div>
+      </div>
+      {mode === 'zones' ? (
+        <svg viewBox="-2 -96 1154 902" style={{ width: '100%', display: 'block' }}>
+          {ZONE_DEFS.map(d => {
+            const s = z[d.k], st = zoneStyle(s.m, s.a, d.e);
+            return (
+              <g key={d.k}>
+                <path d={d.d} fill={st.bg} stroke="#3a3a3a" strokeWidth="2" />
+                <text x={d.cx} y={d.cy + 2} textAnchor="middle" fontSize="40" fontWeight="800" fill={st.fg} style={{ fontFamily: 'inherit' }}>{s.a ? Math.round((s.m / s.a) * 100) + '%' : '–'}</text>
+                <text x={d.cx} y={d.cy + 44} textAnchor="middle" fontSize="29" fill={st.sub} style={{ fontFamily: 'inherit' }}>{s.m}-{s.a}</text>
+              </g>
+            );
+          })}
+          <g>
+            <rect x="493" y="-80" width="164" height="106" rx="18" fill="#fff" />
+            <rect x="503" y="-70" width="144" height="86" rx="10" fill="none" stroke="#9b9ba8" strokeWidth="7" />
+            <rect x="551" y="-34" width="48" height="36" rx="3" fill="none" stroke="#9b9ba8" strokeWidth="6" />
+            <path d="M552 30L564 70H586L598 30Z" fill="#b7b9c4" stroke="#fff" strokeWidth="6" />
+            <ellipse cx="575" cy="28" rx="26" ry="10" fill="none" stroke="#e8802f" strokeWidth="8" />
+          </g>
+        </svg>
+      ) : (
+        <CourtSVG shots={good} courtColor={court} laneColor={lane} />
+      )}
+      {mode === 'zones' && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center', marginTop: 10, fontSize: 10, color: '#9a9a9a' }}>
+          {[['#78e6bc', 'Above normal'], ['#2f5a48', 'Normal'], ['#f3b3b3', 'Below'], ['#e84e48', 'Cold']].map(([c, l]) => (
+            <span key={l} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><i style={{ width: 10, height: 10, borderRadius: 3, background: c, display: 'inline-block' }} />{l}</span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function GameReportScreen({ team, game, onBack, onSeason }) {
   const { colors: C, teamName, logo, court, lane } = useTheme();
   const [players, setPlayers] = useState([]);
@@ -2334,7 +2426,7 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
   ));
   const shotChart = (isOpp) => (
     <div>
-      <CourtSVG shots={R.shotLog.filter(s => (s.playerId === 'OPP') === isOpp && typeof s.x === 'number')} courtColor={court} laneColor={lane} />
+      <ShotMap shots={R.shotLog.filter(s => (s.playerId === 'OPP') === isOpp && typeof s.x === 'number')} />
       <Card style={{ marginTop: 10, padding: '4px 14px' }}>
         {ZONES.map((n, i) => {
           const z = (isOpp ? zOp : zUs)[n];
@@ -2474,7 +2566,7 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
           </div></Card>
           {R.hasLog && (<><Title>Points by quarter</Title><Card><div style={{ display: 'flex', gap: 10 }}>{R.periodsList.map(q => <div key={q} style={{ flex: 1, textAlign: 'center' }}><Label>{R.pLabel(q)}</Label><div style={{ fontSize: 22, fontWeight: 800 }}>{ptsByQ[q] || 0}</div></div>)}</div></Card></>)}
           <Title>Shot chart</Title>
-          <CourtSVG shots={pShots} courtColor={court} laneColor={lane} />
+          <ShotMap shots={pShots} />
         </>)}
       </div>
     );
@@ -2551,7 +2643,7 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
             </>)}
             {PR.shots.length > 0 && (<>
               <Title>Shot chart</Title>
-              <CourtSVG shots={PR.shots} courtColor={court} laneColor={lane} />
+              <ShotMap shots={PR.shots} />
               <Card style={{ marginTop: 10, padding: '4px 14px' }}>
                 {ZONES.map((n, i) => {
                   const z = PR.zones[n];
@@ -3286,7 +3378,7 @@ export function SeasonReportScreen({ team, games, players, onBack, onOpenGame })
           <Big label="Free throws" value={pctS(A.us.ftm, A.us.fta)} sub={`${f1(A.us.ftm / n)} of ${f1(A.us.fta / n)}`} />
         </div></Card>
         <Title right={<div style={{ width: 150 }}><Seg small value={shotSide} onChange={setShotSide} options={[['us', BWD], ['opp', 'Opponents']]} /></div>}>Where they shot</Title>
-        <CourtSVG shots={allShots(shotSide === 'opp')} courtColor={court} laneColor={lane} />
+        <ShotMap shots={allShots(shotSide === 'opp')} />
         {zoneCard(shotSide === 'opp' ? A.zOp : A.zUs, shotSide === 'opp')}
       </div>);
     } else if (sSide === 'team' && sCat === 'defense') {
@@ -3323,7 +3415,7 @@ export function SeasonReportScreen({ team, games, players, onBack, onOpenGame })
           <Big label="Fouls" value={f1(A.op.pf / n)} />
         </div></Card>
         <Title>Where they shot</Title>
-        <CourtSVG shots={allShots(true)} courtColor={court} laneColor={lane} />
+        <ShotMap shots={allShots(true)} />
         {zoneCard(A.zOp, true)}
       </div>);
     }
@@ -3422,7 +3514,7 @@ export function SeasonReportScreen({ team, games, players, onBack, onOpenGame })
             </div>
             {S.shots.length > 0 && (<>
               <Title>Season shot chart</Title>
-              <CourtSVG shots={S.shots} courtColor={court} laneColor={lane} />
+              <ShotMap shots={S.shots} />
               {zoneCard(S.zones, false)}
             </>)}
             <Title>What stood out</Title>
