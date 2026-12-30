@@ -1912,6 +1912,66 @@ async function drawPlayerCard(C, R, PR, info) {
   return toPng(cv);
 }
 
+async function drawOppCard(C, R, info) {
+  const W = 1080, H = 1350, P = 64;
+  const { cv, ctx } = imgCanvas(C, W, H);
+  const gold = C.gold || '#c8a84b', muted = C.muted || '#9db3d4';
+  const them = R.op, us = R.us;
+  const theirWon = R.theirScore > R.ourScore;
+  const tie = R.theirScore === R.ourScore;
+  imgTxt(ctx, 'POST-GAME REPORT', P, 92, { size: 26, weight: 800, color: gold, ls: 3 });
+  imgTxt(ctx, R.oppName, P, 168, { size: 62, weight: 800 });
+  imgTxt(ctx, tie ? 'Tie' : theirWon ? 'Win' : 'Loss', P, 216, { size: 32, weight: 800, color: tie ? muted : theirWon ? '#4ade80' : '#f87171' });
+  imgTxt(ctx, `vs ${info.usName}${info.dateStr ? '  ·  ' + info.dateStr : ''}`, P + (tie ? 70 : theirWon ? 84 : 92), 216, { size: 32, weight: 500, color: muted });
+  imgTxt(ctx, `${R.theirScore} – ${R.ourScore}`, W / 2, 420, { size: 210, weight: 800, align: 'center', ls: -6 });
+  let y0 = 480;
+  const qs = R.periodsList;
+  if (R.hasLog && qs.length) {
+    const gap = 16, bw = (W - P * 2 - gap * (qs.length - 1)) / qs.length;
+    qs.forEach((q, i) => {
+      const x = P + i * (bw + gap), y = 456;
+      ctx.fillStyle = 'rgba(255,255,255,0.07)'; imgRR(ctx, x, y, bw, 112, 22); ctx.fill();
+      imgTxt(ctx, R.pLabel(q), x + bw / 2, y + 36, { size: 22, weight: 700, color: muted, align: 'center' });
+      imgTxt(ctx, `${R.qs[q].opp}–${R.qs[q].us}`, x + bw / 2, y + 88, { size: 40, weight: 800, align: 'center' });
+    });
+    y0 = 610;
+  }
+  let y = y0 + 20;
+  imgTxt(ctx, 'TEAM COMPARISON', P, y, { size: 22, weight: 800, color: gold, ls: 3 });
+  imgTxt(ctx, (R.oppName || '').split(' ')[0].slice(0, 12).toUpperCase(), W - P - 220, y, { size: 20, weight: 700, color: muted, align: 'right' });
+  imgTxt(ctx, (info.usName || '').split(' ')[0].slice(0, 12).toUpperCase(), W - P, y, { size: 20, weight: 700, color: muted, align: 'right' });
+  const pc = (m, a) => (a ? Math.round((m / a) * 100) + '%' : '–');
+  const rows = [
+    ['Field goal %', pc(them.fgm, them.fga), pc(us.fgm, us.fga)],
+    ['3-point %', pc(them.tpm, them.tpa), pc(us.tpm, us.tpa)],
+    ['Free throws', `${them.ftm}-${them.fta}`, `${us.ftm}-${us.fta}`],
+    ['Rebounds', them.reb, us.reb],
+    ['Assists', them.ast, us.ast],
+    ['Steals', them.stl, us.stl],
+    ['Turnovers', them.to, us.to],
+  ];
+  rows.forEach(([label, a, b]) => {
+    y += 54;
+    imgTxt(ctx, label, P, y, { size: 30, weight: 600 });
+    imgTxt(ctx, String(a), W - P - 220, y, { size: 34, weight: 800, align: 'right' });
+    imgTxt(ctx, String(b), W - P, y, { size: 34, weight: 800, align: 'right', color: muted });
+    ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(P, y + 16, W - P * 2, 2);
+  });
+  y += 62;
+  imgTxt(ctx, `WHERE ${(R.oppName || '').toUpperCase().slice(0, 18)} SHOT`, P, y, { size: 22, weight: 800, color: gold, ls: 3 });
+  const zs = R.zoneStats(true);
+  const gap = 14, tw = (W - P * 2 - gap) / 2;
+  ZONES.forEach((z, i) => {
+    const x = P + (i % 2) * (tw + gap), yy = y + 22 + Math.floor(i / 2) * 100;
+    ctx.fillStyle = 'rgba(255,255,255,0.07)'; imgRR(ctx, x, yy, tw, 86, 20); ctx.fill();
+    imgTxt(ctx, z, x + 22, yy + 36, { size: 24, weight: 600, color: muted });
+    imgTxt(ctx, `${zs[z].m}/${zs[z].a}`, x + 22, yy + 72, { size: 32, weight: 800 });
+    imgTxt(ctx, pc(zs[z].m, zs[z].a), x + tw - 22, yy + 72, { size: 32, weight: 800, align: 'right', color: gold });
+  });
+  imgTxt(ctx, 'XOVR', W / 2, H - 22, { size: 20, weight: 800, color: 'rgba(255,255,255,0.35)', align: 'center', ls: 6 });
+  return toPng(cv);
+}
+
 const PRINT_CSS = `
 @page { size: letter; margin: 0.4in; }
 * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -2028,6 +2088,7 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
   const [imgModal, setImgModal] = useState(null);
   const [pdfJob, setPdfJob] = useState(null);
   const printRef = useRef(null);
+  const [oppMenu, setOppMenu] = useState(false);
   const pdfWinRef = useRef(null);
   const BWD = 'BWD';
 
@@ -2710,6 +2771,21 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
       }
     } catch (e) { /* cancelled */ }
   };
+  const makeOppImage = async () => {
+    setOppMenu(false);
+    try {
+      const blob = await drawOppCard(C, R, { usName: teamName || BWD, dateStr });
+      setImgModal({ url: URL.createObjectURL(blob), blob, name: `${R.oppName.replace(/[^A-Za-z0-9 ]/g, '')} post-game report.png` });
+    } catch (e) { alert('Could not make the image. Try again.'); }
+  };
+  const exportOppPdf = () => {
+    setOppMenu(false);
+    const w = window.open('', '_blank');
+    if (!w) { alert('Allow pop-ups for this site to export the PDF.'); return; }
+    try { w.document.write('<p style="font-family:sans-serif;padding:24px;color:#333">Preparing PDF…</p>'); } catch (e) { /* ignore */ }
+    pdfWinRef.current = w;
+    setPdfJob('opp');
+  };
   const exportPdf = () => {
     const w = window.open('', '_blank');
     if (!w) { alert('Allow pop-ups for this site to export the PDF.'); return; }
@@ -2723,7 +2799,7 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
       const w = pdfWinRef.current;
       const node = printRef.current;
       if (!w || !node) { setPdfJob(null); return; }
-      const title = (pdfJob === 'player' && PR ? PR.name + ' ' : '') + 'vs ' + R.oppName;
+      const title = pdfJob === 'opp' ? R.oppName + ' post-game report' : (pdfJob === 'player' && PR ? PR.name + ' ' : '') + 'vs ' + R.oppName;
       const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title.replace(/[<>&]/g, '')}</title><style>${PRINT_CSS}</style></head><body>${node.innerHTML}</body></html>`;
       w.document.open(); w.document.write(html); w.document.close();
       setTimeout(() => { try { w.focus(); w.print(); } catch (e) { /* ignore */ } }, 600);
@@ -2743,6 +2819,7 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
           {logo && <img src={logo} alt="" style={{ width: 28, height: 28, borderRadius: 7, objectFit: 'cover' }} />}
         </div>
       </div>
+      <button onClick={() => setOppMenu(true)} style={{ width: '100%', margin: '0 0 12px', padding: '11px 14px', borderRadius: 14, border: `1px solid ${hair}`, background: surface, color: C.text, fontSize: 13, fontWeight: 700, cursor: 'pointer', textAlign: 'center' }}>Send {R.oppName} their report →</button>
       {header}
       <Seg value={tab} onChange={setTab} options={[['report', 'Report'], ['box', 'Box score'], ['insights', 'Insights'], ['stats', 'Stats'], ['player', 'Player']]} />
       <div style={{ marginTop: 14 }}>
@@ -2756,6 +2833,28 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
       {pdfJob && (
         <div style={{ position: 'absolute', left: -99999, top: 0, width: 760 }}>
           <div ref={printRef}>
+            {pdfJob === 'opp' ? (() => {
+              const th2 = R.theirScore > R.ourScore;
+              const pc = (m, a) => (a ? Math.round((m / a) * 100) + '%' : '–');
+              const cmp = [['Field goal %', pc(R.op.fgm, R.op.fga), pc(R.us.fgm, R.us.fga)], ['3-point %', pc(R.op.tpm, R.op.tpa), pc(R.us.tpm, R.us.tpa)], ['Free throws', `${R.op.ftm}-${R.op.fta}`, `${R.us.ftm}-${R.us.fta}`], ['Rebounds', R.op.reb, R.us.reb], ['Offensive rebounds', R.op.oreb, R.us.oreb], ['Assists', R.op.ast, R.us.ast], ['Steals', R.op.stl, R.us.stl], ['Blocks', R.op.blk, R.us.blk], ['Turnovers', R.op.to, R.us.to], ['Fouls', R.op.pf, R.us.pf]];
+              const zo = R.zoneStats(true);
+              return (<div>
+                <h1>{R.oppName} · post-game report</h1>
+                <div className="sub">vs {teamName || BWD}{dateStr ? ' · ' + dateStr : ''}</div>
+                <div style={{ fontSize: 44, fontWeight: 800, margin: '10px 0 4px' }}>{R.theirScore} – {R.ourScore} <span style={{ fontSize: 18, color: R.theirScore === R.ourScore ? muted : th2 ? green : red }}>{R.theirScore === R.ourScore ? 'Tie' : th2 ? 'Win' : 'Loss'}</span></div>
+                {R.hasLog && R.periodsList.length > 0 && (<div style={{ display: 'flex', gap: 10, margin: '10px 0 6px' }}>{R.periodsList.map(q => <div key={q} style={{ flex: 1, textAlign: 'center', background: surface, borderRadius: 12, padding: 8 }}><Label>{R.pLabel(q)}</Label><div style={{ fontSize: 20, fontWeight: 800 }}>{R.qs[q].opp}–{R.qs[q].us}</div></div>)}</div>)}
+                <Title>Team comparison</Title>
+                <Card style={{ padding: '4px 14px' }}>
+                  <div style={{ display: 'flex', padding: '8px 0' }}><div style={{ flex: 1 }} /><div style={{ width: 90, textAlign: 'right', fontSize: 11, color: muted, fontWeight: 700 }}>{R.oppName}</div><div style={{ width: 90, textAlign: 'right', fontSize: 11, color: muted, fontWeight: 700 }}>{teamName || BWD}</div></div>
+                  {cmp.map(([l, a, b]) => (<div key={l} style={{ display: 'flex', padding: '8px 0', borderTop: `1px solid ${hair}` }}><div style={{ flex: 1, fontSize: 13 }}>{l}</div><div style={{ width: 90, textAlign: 'right', fontWeight: 800 }}>{a}</div><div style={{ width: 90, textAlign: 'right', color: muted }}>{b}</div></div>))}
+                </Card>
+                <Title>Where {R.oppName} shot</Title>
+                <ShotMap shots={R.shotLog.filter(s => s.playerId === 'OPP' && typeof s.x === 'number')} title="Shooting by area" />
+                <Card style={{ marginTop: 10, padding: '4px 14px' }}>
+                  {ZONES.map((z, i) => (<div key={z} style={{ display: 'flex', padding: '8px 0', borderTop: i ? `1px solid ${hair}` : 'none' }}><div style={{ flex: 1, fontSize: 13 }}>{z}</div><div style={{ fontWeight: 800 }}>{zo[z].m}/{zo[z].a} <span style={{ color: muted, fontWeight: 500 }}>{pctS(zo[z].m, zo[z].a)}</span></div></div>))}
+                </Card>
+              </div>);
+            })() : (<>
             <h1>{pdfJob === 'player' && PR ? PR.name : `${teamName || BWD} vs ${R.oppName}`}</h1>
             <div className="sub">{pdfJob === 'player' ? `vs ${R.oppName} · ${R.ourScore}–${R.theirScore}` : `${R.ourScore}–${R.theirScore}`}{dateStr ? ' · ' + dateStr : ''}</div>
             {pdfJob === 'player' ? playerTab : (<>
@@ -2763,6 +2862,21 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
               <div className="sec">{insightsTab}</div>
               <div className="sec">{boxTab}</div>
             </>)}
+            </>)}
+          </div>
+        </div>
+      )}
+
+      {oppMenu && (
+        <div onClick={() => setOppMenu(false)} style={{ position: 'fixed', inset: 0, zIndex: 9998, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center', padding: 16 }}>
+          <div onClick={e => e.stopPropagation()} style={{ width: '100%', maxWidth: 420, background: '#1a1d31', border: `1px solid ${hair}`, borderRadius: 20, padding: 18 }}>
+            <div style={{ fontSize: 16, fontWeight: 800 }}>Report for {R.oppName}</div>
+            <div style={{ fontSize: 12, color: muted, margin: '6px 0 14px', lineHeight: 1.5 }}>Their side of the game: score, quarters, team stats compared to ours, and where they shot. It has none of your player stats, lineups or coaching notes.</div>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button onClick={makeOppImage} style={{ flex: 1, padding: '12px 0', borderRadius: 12, border: 'none', background: C.gold, color: C.textDark || '#111', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>Image</button>
+              <button onClick={exportOppPdf} style={{ flex: 1, padding: '12px 0', borderRadius: 12, border: 'none', background: 'rgba(255,255,255,0.12)', color: '#fff', fontWeight: 700, fontSize: 14, cursor: 'pointer' }}>PDF</button>
+            </div>
+            <button onClick={() => setOppMenu(false)} style={{ width: '100%', marginTop: 10, padding: '10px 0', border: 'none', background: 'transparent', color: muted, fontSize: 13, cursor: 'pointer' }}>Cancel</button>
           </div>
         </div>
       )}
