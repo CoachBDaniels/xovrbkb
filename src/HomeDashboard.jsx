@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from './supabaseClient';
 import { useTheme } from './ThemeContext';
-import { GameReportScreen, FinishedGameView, GAME_FORMAT_PRESETS, FormatPicker, STAT_DEFS, calcPts, calcEff, computePossessions, pointsOffTurnovers, inferMissingRebounds, secondChancePoints } from './GameReports';
+import { GameReportScreen, SeasonReportScreen, FinishedGameView, GAME_FORMAT_PRESETS, FormatPicker, STAT_DEFS, calcPts, calcEff, computePossessions, pointsOffTurnovers, inferMissingRebounds, secondChancePoints } from './GameReports';
 import { ActiveGame } from './GameScreen';
 
 // Only seasons whose name contains this text feed the home dashboard
@@ -27,10 +27,12 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
   const [opponents, setOpponents] = useState([]);
   const [allGames, setAllGames] = useState([]);
   const [playerAggregates, setPlayerAggregates] = useState([]);
+  const [seasonPlayers, setSeasonPlayers] = useState([]);
   const [statSheet, setStatSheet] = useState(null);
 
   const [viewingGame, setViewingGame] = useState(null);
   const [reportGame, setReportGame] = useState(null);
+  const [showSeason, setShowSeason] = useState(false);
   const [activeGame, setActiveGame] = useState(null);
   const [pickingFormatFor, setPickingFormatFor] = useState(null);
   const [pickedFormat, setPickedFormat] = useState(GAME_FORMAT_PRESETS[0]);
@@ -51,6 +53,7 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
       supabase.from('players').select('*').eq('team_id', team.id).order('created_at'),
     ]);
     setOpponents(opps || []);
+    setSeasonPlayers(players || []);
     setAllGames(games || []);
 
     const finished = (games || []).filter(g => g.is_final);
@@ -128,8 +131,11 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
     return allGames.find(g => g.opponents?.name === entry.opponents?.name && g.meta?.date === entry.date) || null;
   };
 
+  if (showSeason) {
+    return <SeasonReportScreen team={team} games={allGames} players={seasonPlayers} onBack={() => setShowSeason(false)} onOpenGame={(g) => { setShowSeason(false); setReportGame(g); }} />;
+  }
   if (reportGame) {
-    return <GameReportScreen team={team} game={reportGame} onBack={() => setReportGame(null)} />;
+    return <GameReportScreen team={team} game={reportGame} onBack={() => setReportGame(null)} onSeason={() => { setReportGame(null); setShowSeason(true); }} />;
   }
   if (viewingGame) {
     return <FinishedGameView team={team} game={viewingGame} onBack={() => { setViewingGame(null); loadDashboard(); }} />;
@@ -264,6 +270,8 @@ export default function HomeDashboard({ team, role, onNavigateToTab }) {
           }))}
         />
       </div>
+
+      <button onClick={() => setShowSeason(true)} style={{ width: '100%', marginBottom: 20, padding: '12px 0', background: 'rgba(255,255,255,0.07)', border: 'none', borderRadius: 14, color: COLORS.gold, fontSize: 13, fontWeight: 800, letterSpacing: 0.6, cursor: 'pointer' }}>SEASON REPORT →</button>
 
       {/* Team Stats (season, per game) */}
       {(() => {
