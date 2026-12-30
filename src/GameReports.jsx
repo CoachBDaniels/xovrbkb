@@ -1578,7 +1578,7 @@ export function buildReport(game, players, opponent, oppFallbackName) {
     const t = teamTotals(st);
     const minSec = minutesLog[p.id] || 0;
     const dnp = minSec === 0 && Object.values(st).every(v => !v);
-    return { p, t, minSec, dnp, pts: t.pts };
+    return { p, t, minSec, dnp, pts: t.pts, eff: calcEff(st) };
   });
 
   // lineups
@@ -1927,7 +1927,7 @@ h1 { font-size: 22px; margin: 0 0 4px; } .sub { color: #9db3d4; margin-bottom: 1
 
 const RATING_COLOR = { Super: '#4ade80', Good: '#a3e635', Okay: '#fbbf24', 'Needs work': '#f87171' };
 
-export function GameReportScreen({ team, game, onBack }) {
+export function GameReportScreen({ team, game, onBack, onSeason }) {
   const { colors: C, teamName, logo, court, lane } = useTheme();
   const [players, setPlayers] = useState([]);
   const [opponent, setOpponent] = useState(null);
@@ -2131,10 +2131,12 @@ export function GameReportScreen({ team, game, onBack }) {
     ['BLK', (l) => l.t.blk, (l) => l.t.blk, true],
     ['TO', (l) => l.t.to, null, false],
     ['PF', (l) => l.t.pf, null, false],
+    ['EFF', (l) => (l.eff >= 0 ? '+' : '') + l.eff, (l) => l.eff, true],
+    ['PER', (l) => (l.minSec > 0 ? (l.eff / (l.minSec / 60)).toFixed(1) : '—'), null, false],
   ];
   const played = R.lines.filter(l => !l.dnp).sort((a, b) => b.pts - a.pts || b.minSec - a.minSec);
   const dnps = R.lines.filter(l => l.dnp);
-  const teamLine = (t, minSec) => ({ t, pts: t.pts, minSec });
+  const teamLine = (t, minSec) => ({ t, pts: t.pts, minSec, eff: R.lines.reduce((a, x) => a + (x.eff || 0), 0) });
   const th = { padding: '8px 10px', fontSize: 10, color: muted, fontWeight: 600, textAlign: 'center', whiteSpace: 'nowrap', letterSpacing: 0.4 };
   const td = { padding: '10px 10px', fontSize: 13, textAlign: 'center', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' };
   const stickyCell = { position: 'sticky', left: 0, background: '#14172a', zIndex: 1 };
@@ -2167,7 +2169,7 @@ export function GameReportScreen({ team, game, onBack }) {
               <tr style={{ borderTop: `1px solid ${hair}`, background: 'rgba(255,255,255,0.04)' }}>
                 <td style={{ ...td, ...stickyCell, textAlign: 'left', paddingLeft: 14, fontWeight: 800, background: '#1a1d31' }}>TEAM</td>
                 <td style={td}></td>
-                {COLS.map(c => <td key={c[0]} style={{ ...td, fontWeight: 800 }}>{c[0] === 'MIN' ? '' : c[1](teamLine(R.us))}</td>)}
+                {COLS.map(c => <td key={c[0]} style={{ ...td, fontWeight: 800 }}>{c[0] === 'MIN' || c[0] === 'PER' ? '' : c[1](teamLine(R.us))}</td>)}
               </tr>
               {dnps.map(l => (
                 <tr key={l.p.id} style={{ borderTop: `1px solid ${hair}` }}>
@@ -2643,6 +2645,7 @@ export function GameReportScreen({ team, game, onBack }) {
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
         <button onClick={onBack} style={{ background: 'rgba(255,255,255,0.07)', border: 'none', color: C.text, borderRadius: 999, padding: '8px 14px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>← Back</button>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {onSeason && <button onClick={onSeason} style={{ background: 'rgba(255,255,255,0.07)', border: 'none', color: C.text, borderRadius: 999, padding: '8px 14px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>Season</button>}
           <button onClick={makeImage} style={{ background: 'rgba(255,255,255,0.07)', border: 'none', color: C.gold, borderRadius: 999, padding: '8px 14px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>Image</button>
           <button onClick={exportPdf} style={{ background: 'rgba(255,255,255,0.07)', border: 'none', color: C.gold, borderRadius: 999, padding: '8px 14px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>PDF</button>
           {logo && <img src={logo} alt="" style={{ width: 28, height: 28, borderRadius: 7, objectFit: 'cover' }} />}
@@ -2687,26 +2690,212 @@ export function GameReportScreen({ team, game, onBack }) {
 }
 
 // ============================================================================
-// Season report: Stats / Insights / Players / Matches across all finished games.
+// Season report: a team report and a player report across all finished games.
 // ============================================================================
 const r1 = (x) => Math.round(x * 10) / 10;
+const f1 = (x) => r1(x).toFixed(1);
+const NUM_KEYS = ['pts', 'fgm', 'fga', 'tpm', 'tpa', 'twoM', 'twoA', 'ftm', 'fta', 'oreb', 'dreb', 'reb', 'ast', 'stl', 'to', 'blk', 'pf', 'misses'];
+
+function seasonTeamAgg(RS) {
+  const n = RS.length;
+  const us = {}, op = {};
+  NUM_KEYS.forEach(k => { us[k] = 0; op[k] = 0; });
+  RS.forEach(R => NUM_KEYS.forEach(k => { us[k] += R.us[k]; op[k] += R.op[k]; }));
+  const logged = RS.filter(R => R.hasLog);
+  let ptoUs = 0, ptoOp = 0, scUs = 0, scOp = 0, possUs = 0, possOp = 0, ourPts = 0, theirPts = 0;
+  logged.forEach(R => { ptoUs += R.pto.us; ptoOp += R.pto.opp; scUs += R.sc.us; scOp += R.sc.opp; });
+  RS.forEach(R => { possUs += R.possUs; possOp += R.possOp; ourPts += R.ourScore; theirPts += R.theirScore; });
+  const wins = RS.filter(R => R.ourScore > R.theirScore).length;
+  const losses = RS.filter(R => R.ourScore < R.theirScore).length;
+  const zUs = {}, zOp = {};
+  ZONES.forEach(z => { zUs[z] = { m: 0, a: 0 }; zOp[z] = { m: 0, a: 0 }; });
+  RS.forEach(R => { const a = R.zoneStats(false), b = R.zoneStats(true); ZONES.forEach(z => { zUs[z].m += a[z].m; zUs[z].a += a[z].a; zOp[z].m += b[z].m; zOp[z].a += b[z].a; }); });
+  const qmap = {};
+  logged.forEach(R => R.periodsList.forEach(p => {
+    const key = R.pLabel(p);
+    qmap[key] = qmap[key] || { label: key, num: p, us: 0, opp: 0, g: 0 };
+    qmap[key].us += R.qs[p].us; qmap[key].opp += R.qs[p].opp; qmap[key].g += 1;
+  }));
+  const quarters = Object.values(qmap).sort((a, b) => a.num - b.num);
+  const lum = {};
+  logged.forEach(R => R.lineups.forEach(l => {
+    const key = l.ids.join(',');
+    lum[key] = lum[key] || { ids: l.ids, f: 0, a: 0 };
+    lum[key].f += l.f; lum[key].a += l.a;
+  }));
+  const lineups = Object.values(lum).map(l => ({ ...l, net: l.f - l.a })).sort((x, y) => y.net - x.net);
+  const best = [...RS].sort((a, b) => (b.ourScore - b.theirScore) - (a.ourScore - a.theirScore))[0];
+  const worst = [...RS].sort((a, b) => (a.ourScore - a.theirScore) - (b.ourScore - b.theirScore))[0];
+  const last5 = RS.slice(-5).map(R => (R.ourScore > R.theirScore ? 'W' : R.ourScore < R.theirScore ? 'L' : 'T'));
+  return { n, us, op, wins, losses, ourPts, theirPts, ptoUs, ptoOp, scUs, scOp, loggedN: logged.length, possUs, possOp, zUs, zOp, quarters, lineups, best, worst, last5 };
+}
+
+function seasonPlayerAgg(RS, pid) {
+  const log = [];
+  const t = { eff: 0, pts: 0, fgm: 0, fga: 0, tpm: 0, tpa: 0, ftm: 0, fta: 0, reb: 0, oreb: 0, dreb: 0, ast: 0, stl: 0, blk: 0, to: 0, pf: 0, min: 0 };
+  const zones = {};
+  ZONES.forEach(z => { zones[z] = { m: 0, a: 0 }; });
+  const shots = [];
+  RS.forEach((R, gi) => {
+    const l = R.lines.find(x => x.p.id === pid);
+    if (!l) return;
+    R.shotLog.filter(s => s.playerId === pid && typeof s.x === 'number').forEach(s => { shots.push(s); const z = zoneOf(s); zones[z].a += 1; if (s.make) zones[z].m += 1; });
+    if (l.dnp) return;
+    Object.keys(t).forEach(k => { if (k !== 'min' && k !== 'pts' && k !== 'eff') t[k] += l.t[k] || 0; });
+    t.eff += l.eff || 0;
+    t.pts += l.t.pts; t.min += l.minSec;
+    log.push({ gi, R, l });
+  });
+  const gp = log.length;
+  const best = [...log].sort((a, b) => b.l.t.pts - a.l.t.pts)[0];
+  const dd = log.filter(x => x.l.t.pts >= 10).length;
+  const lastN = log.slice(-3);
+  const lastAvg = lastN.length ? lastN.reduce((s, x) => s + x.l.t.pts, 0) / lastN.length : 0;
+  const tsDen = 2 * (t.fga + 0.44 * t.fta);
+  const ts = tsDen > 0 ? (t.pts / tsDen) * 100 : 0;
+  return { gp, t, log, zones, shots, best, dd, lastAvg, ts };
+}
+
+function seasonPlayerCards(name, S) {
+  const g = S.gp || 1;
+  const a = (k) => S.t[k] / g;
+  const plural = (n, w) => `${f1(n)} ${w}${r1(n) === 1 ? '' : 's'}`;
+  const cards = [];
+  if (S.t.fga + S.t.fta >= 4) cards.push({ title: 'Scoring efficiency', rating: ratingFor(S.ts, [58, 48, 38]), text: `${f1(a('pts'))} points a game on ${f1(a('fga'))} shots, a true shooting percentage of ${S.ts.toFixed(1)}%.` });
+  cards.push({ title: 'Rebounding', rating: ratingFor(a('reb'), [8, 5, 3]), text: `${plural(a('reb'), 'rebound')} a game, ${f1(a('oreb'))} offensive.` });
+  if (S.t.ast + S.t.to > 0) cards.push({ title: 'Playmaking', rating: ratingFor(a('ast') - a('to'), [3, 1, -1]), text: `${f1(a('ast'))} assists to ${f1(a('to'))} turnovers a game.` });
+  cards.push({ title: 'Defensive impact', rating: ratingFor(a('stl') + a('blk'), [4, 2, 0]), text: `${f1(a('stl'))} steals and ${f1(a('blk'))} blocks a game.` });
+  cards.push({ title: 'Ball security', rating: ratingFor(-a('to'), [-1, -2, -3]), text: `${f1(a('to'))} turnovers a game.` });
+  if (S.t.fta >= 4) cards.push({ title: 'Free throws', rating: ratingFor(pctN(S.t.ftm, S.t.fta), [78, 65, 55]), text: `${S.t.ftm} of ${S.t.fta} on the season, ${Math.round(pctN(S.t.ftm, S.t.fta))}%.` });
+  return cards;
+}
+
+function seasonPlayerSummary(name, S) {
+  if (!S.gp) return `${name} has not played in a finished game yet.`;
+  const g = S.gp, a = (k) => f1(S.t[k] / g);
+  const s = [];
+  s.push(`${name} averages ${a('pts')} points, ${a('reb')} rebounds and ${a('ast')} assists over ${g} game${g === 1 ? '' : 's'}, shooting ${pctS(S.t.fgm, S.t.fga)} from the field.`);
+  if (S.best) s.push(`Best game: ${S.best.l.t.pts} points against ${S.best.R.oppName}.`);
+  if (S.dd > 0) s.push(`Scored in double figures in ${S.dd} of ${g}.`);
+  if (g >= 5) {
+    const diff = S.lastAvg - S.t.pts / g;
+    if (diff >= 2) s.push(`Trending up, ${f1(S.lastAvg)} points over the last three.`);
+    else if (diff <= -2) s.push(`Cooling off, ${f1(S.lastAvg)} points over the last three.`);
+  }
+  return s.join(' ');
+}
+
+async function drawSeasonTeamCard(C, A, tops, info) {
+  const W = 1080, H = 1350, P = 64;
+  const { cv, ctx } = imgCanvas(C, W, H);
+  const gold = C.gold || '#c8a84b', muted = C.muted || '#9db3d4';
+  const n = A.n || 1;
+  imgTxt(ctx, (info.teamTitle || '').toUpperCase(), P, 92, { size: 26, weight: 800, color: gold, ls: 3 });
+  imgTxt(ctx, 'Season report', P, 168, { size: 62, weight: 800 });
+  imgTxt(ctx, `${A.n} game${A.n === 1 ? '' : 's'}`, P, 216, { size: 30, weight: 500, color: muted });
+  imgTxt(ctx, `${A.wins}-${A.losses}`, W / 2, 440, { size: 230, weight: 800, align: 'center', ls: -6 });
+  const margin = (A.ourPts - A.theirPts) / n;
+  imgTxt(ctx, `${margin > 0 ? '+' : ''}${f1(margin)} AVG MARGIN`, W / 2, 500, { size: 30, weight: 800, align: 'center', color: margin >= 0 ? '#4ade80' : '#f87171', ls: 4 });
+  const rows = [
+    ['Points per game', f1(A.ourPts / n), f1(A.theirPts / n), false],
+    ['Field goal %', Math.round(pctN(A.us.fgm, A.us.fga)) + '%', Math.round(pctN(A.op.fgm, A.op.fga)) + '%', false],
+    ['Rebounds', f1(A.us.reb / n), f1(A.op.reb / n), false],
+    ['Assists', f1(A.us.ast / n), f1(A.op.ast / n), false],
+    ['Steals', f1(A.us.stl / n), f1(A.op.stl / n), false],
+    ['Turnovers', f1(A.us.to / n), f1(A.op.to / n), true],
+  ];
+  let y = 590;
+  imgTxt(ctx, 'US VS OPPONENTS', P, y, { size: 22, weight: 800, color: gold, ls: 3 });
+  imgTxt(ctx, 'BWD', W - P - 220, y, { size: 22, weight: 700, color: muted, align: 'right' });
+  imgTxt(ctx, 'OPP', W - P, y, { size: 22, weight: 700, color: muted, align: 'right' });
+  y += 30;
+  rows.forEach(([label, a, b]) => {
+    y += 62;
+    imgTxt(ctx, label, P, y, { size: 32, weight: 600 });
+    imgTxt(ctx, a, W - P - 220, y, { size: 36, weight: 800, align: 'right' });
+    imgTxt(ctx, b, W - P, y, { size: 36, weight: 800, align: 'right', color: muted });
+    ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.fillRect(P, y + 18, W - P * 2, 2);
+  });
+  y += 80;
+  imgTxt(ctx, 'TOP SCORERS', P, y, { size: 22, weight: 800, color: gold, ls: 3 });
+  tops.slice(0, 3).forEach(x => {
+    y += 52;
+    imgTxt(ctx, x.p.name, P, y, { size: 32, weight: 700 });
+    imgTxt(ctx, `${f1(x.S.t.pts / x.S.gp)} ppg · ${f1(x.S.t.reb / x.S.gp)} rpg · ${f1(x.S.t.ast / x.S.gp)} apg`, W - P, y, { size: 28, weight: 600, color: muted, align: 'right' });
+  });
+  imgTxt(ctx, 'XOVR', W / 2, H - 22, { size: 20, weight: 800, color: 'rgba(255,255,255,0.35)', align: 'center', ls: 6 });
+  return toPng(cv);
+}
+
+async function drawSeasonPlayerCard(C, name, num, S, summary, info) {
+  const W = 1080, H = 1350, P = 64;
+  const { cv, ctx } = imgCanvas(C, W, H);
+  const gold = C.gold || '#c8a84b', muted = C.muted || '#9db3d4';
+  const g = S.gp || 1;
+  imgTxt(ctx, (info.teamTitle || '').toUpperCase(), P, 92, { size: 26, weight: 800, color: gold, ls: 3 });
+  imgTxt(ctx, name, P, 172, { size: 64, weight: 800 });
+  imgTxt(ctx, `#${num || '–'}  ·  Season  ·  ${S.gp} game${S.gp === 1 ? '' : 's'}`, P, 222, { size: 30, weight: 500, color: muted });
+  imgTxt(ctx, f1(S.t.pts / g), W / 2, 450, { size: 250, weight: 800, align: 'center', ls: -8 });
+  imgTxt(ctx, 'POINTS PER GAME', W / 2, 500, { size: 28, weight: 800, align: 'center', color: gold, ls: 5 });
+  const tiles = [
+    ['RPG', f1(S.t.reb / g)], ['APG', f1(S.t.ast / g)], ['SPG', f1(S.t.stl / g)], ['BPG', f1(S.t.blk / g)],
+    ['FG%', pctS(S.t.fgm, S.t.fga)], ['3P%', pctS(S.t.tpm, S.t.tpa)], ['FT%', pctS(S.t.ftm, S.t.fta)], ['MPG', fmtMin(S.t.min / g)],
+  ];
+  const cols = 4, gap = 16, tw = (W - P * 2 - gap * (cols - 1)) / cols;
+  tiles.forEach(([lab, val], i) => {
+    const x = P + (i % cols) * (tw + gap), y = 550 + Math.floor(i / cols) * 128;
+    ctx.fillStyle = 'rgba(255,255,255,0.07)'; imgRR(ctx, x, y, tw, 108, 22); ctx.fill();
+    imgTxt(ctx, lab, x + tw / 2, y + 34, { size: 22, weight: 700, color: muted, align: 'center', ls: 1 });
+    imgTxt(ctx, val, x + tw / 2, y + 84, { size: 42, weight: 800, align: 'center' });
+  });
+  // points by game
+  const lg = S.log.slice(-12);
+  if (lg.length) {
+    const top = 850, hmax = 150, mx = Math.max(...lg.map(x => x.l.t.pts), 1);
+    imgTxt(ctx, 'POINTS BY GAME', P, top, { size: 22, weight: 800, color: gold, ls: 3 });
+    const bw = (W - P * 2) / lg.length;
+    lg.forEach((x, i) => {
+      const h = Math.max((x.l.t.pts / mx) * hmax, 4);
+      ctx.fillStyle = x.R.ourScore > x.R.theirScore ? '#4ade80' : gold;
+      imgRR(ctx, P + i * bw + bw * 0.18, top + 30 + (hmax - h), bw * 0.64, h, 6); ctx.fill();
+      imgTxt(ctx, x.l.t.pts, P + i * bw + bw / 2, top + 30 + hmax - h - 8, { size: 20, weight: 700, align: 'center' });
+    });
+  }
+  const lines = imgWrap(ctx, summary, W - P * 2, 30, 500).slice(0, 5);
+  lines.forEach((ln, i) => imgTxt(ctx, ln, P, 1100 + i * 44, { size: 30, weight: 500, color: '#e6edf7' }));
+  imgTxt(ctx, 'XOVR', W / 2, H - 22, { size: 20, weight: 800, color: 'rgba(255,255,255,0.35)', align: 'center', ls: 6 });
+  return toPng(cv);
+}
 
 export function SeasonReportScreen({ team, games, players, onBack, onOpenGame }) {
-  const { colors: C } = useTheme();
-  const [tab, setTab] = useState('stats');
+  const { colors: C, teamName, logo, court, lane } = useTheme();
+  const [tab, setTab] = useState('report');
   const [metric, setMetric] = useState('margin');
-  const [scorerMode, setScorerMode] = useState('avg');
+  const [boxMode, setBoxMode] = useState('avg');
+  const [sSide, setSSide] = useState('team');
+  const [sCat, setSCat] = useState('offense');
+  const [shotSide, setShotSide] = useState('us');
+  const [playerSel, setPlayerSel] = useState(null);
+  const [imgModal, setImgModal] = useState(null);
+  const [pdfJob, setPdfJob] = useState(null);
+  const printRef = useRef(null);
+  const pdfWinRef = useRef(null);
+  const BWD = 'BWD';
 
   const fin = useMemo(() => (games || []).filter(g => g.is_final && g.player_stats)
     .sort((a, b) => String(a.meta?.date || a.created_at || '').localeCompare(String(b.meta?.date || b.created_at || ''))), [games]);
   const RS = useMemo(() => fin.map(g => buildReport(g, players, null, g.opponents?.name)), [fin, players]);
   const n = RS.length;
+  const A = useMemo(() => (n ? seasonTeamAgg(RS) : null), [RS]);
+  const pl = useMemo(() => players.map(p => ({ p, S: seasonPlayerAgg(RS, p.id) })).filter(x => x.S.gp > 0)
+    .sort((a, b) => b.S.t.pts / b.S.gp - a.S.t.pts / a.S.gp), [RS, players]);
 
   const surface = 'rgba(255,255,255,0.045)', hair = 'rgba(255,255,255,0.08)', muted = C.muted;
   const green = '#4ade80', red = '#f87171';
+  const Label = ({ children, style }) => <div style={{ fontSize: 11, color: muted, fontWeight: 600, letterSpacing: 0.3, ...style }}>{children}</div>;
   const Card = ({ children, style }) => <div style={{ background: surface, border: `1px solid ${hair}`, borderRadius: 16, padding: 14, ...style }}>{children}</div>;
-  const Title = ({ children, right }) => (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '26px 0 10px' }}>
+  const Title = ({ children, right, style }) => (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '26px 0 10px', ...style }}>
       <div style={{ fontSize: 15, fontWeight: 800, color: C.text }}>{children}</div>{right}
     </div>
   );
@@ -2717,41 +2906,56 @@ export function SeasonReportScreen({ team, games, players, onBack, onOpenGame })
       ))}
     </div>
   );
-  const Avatar = ({ name, size = 28 }) => (
+  const Avatar = ({ name, size = 26 }) => (
     <div style={{ width: size, height: size, borderRadius: '50%', background: 'rgba(255,255,255,0.09)', color: muted, fontSize: size * 0.38, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{initials(name)}</div>
   );
+  const Bar = ({ value, max, color }) => (
+    <div style={{ flex: 1, height: 8, borderRadius: 4, background: 'rgba(255,255,255,0.07)', overflow: 'hidden' }}>
+      <div style={{ width: `${max ? Math.min(100, (value / max) * 100) : 0}%`, height: '100%', background: color || C.gold, borderRadius: 4 }} />
+    </div>
+  );
+  const Big = ({ label, value, sub }) => (
+    <div style={{ flex: 1, minWidth: 120 }}>
+      <Label>{label}</Label>
+      <div style={{ fontSize: 28, fontWeight: 800, marginTop: 2, letterSpacing: -0.5 }}>{value}</div>
+      {sub && <div style={{ fontSize: 11, color: muted, marginTop: 1 }}>{sub}</div>}
+    </div>
+  );
+  const Empty = () => <Card><div style={{ color: muted, fontSize: 13 }}>No finished games with stats yet.</div></Card>;
 
-  // ----- season totals -----
-  const sum = (sel) => RS.reduce((s, R) => s + sel(R), 0);
-  const wins = RS.filter(R => R.ourScore > R.theirScore).length;
-  const losses = RS.filter(R => R.ourScore < R.theirScore).length;
-  const avgMargin = n ? sum(R => R.ourScore - R.theirScore) / n : 0;
-  const per = (sel) => (n ? sum(sel) / n : 0);
-  const logged = RS.filter(R => R.hasLog);
-  const perLog = (sel) => (logged.length ? logged.reduce((s, R) => s + sel(R), 0) / logged.length : null);
-  const fgPct = (side) => pctN(sum(R => R[side].fgm), sum(R => R[side].fga));
-  const tpPct = (side) => pctN(sum(R => R[side].tpm), sum(R => R[side].tpa));
-  const ftPct = (side) => pctN(sum(R => R[side].ftm), sum(R => R[side].fta));
+  const header = n ? (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '4px 0 14px' }}>
+      <div>
+        <div style={{ fontSize: 17, fontWeight: 800 }}>Season report</div>
+        <div style={{ fontSize: 12, color: muted, marginTop: 2 }}>{n} game{n === 1 ? '' : 's'} · <span style={{ color: C.text, fontWeight: 700 }}>{A.wins}-{A.losses}</span></div>
+      </div>
+      <div style={{ textAlign: 'right' }}>
+        <div style={{ fontSize: 26, fontWeight: 800, color: A.ourPts >= A.theirPts ? green : red, letterSpacing: -0.5 }}>{(A.ourPts - A.theirPts) / n > 0 ? '+' : ''}{f1((A.ourPts - A.theirPts) / n)}</div>
+        <div style={{ fontSize: 10, color: muted }}>avg margin</div>
+      </div>
+    </div>
+  ) : null;
 
-  const rows = [
-    ['Points', per(R => R.ourScore).toFixed(1), per(R => R.theirScore).toFixed(1)],
-    ['Field goal %', Math.round(fgPct('us')) + '%', Math.round(fgPct('op')) + '%'],
-    ['3-point %', Math.round(tpPct('us')) + '%', Math.round(tpPct('op')) + '%'],
-    ['Free throw %', Math.round(ftPct('us')) + '%', Math.round(ftPct('op')) + '%'],
-    ['Rebounds', per(R => R.us.reb).toFixed(1), per(R => R.op.reb).toFixed(1)],
-    ['Offensive rebounds', per(R => R.us.oreb).toFixed(1), per(R => R.op.oreb).toFixed(1)],
-    ['Assists', per(R => R.us.ast).toFixed(1), per(R => R.op.ast).toFixed(1)],
-    ['Steals', per(R => R.us.stl).toFixed(1), per(R => R.op.stl).toFixed(1)],
-    ['Blocks', per(R => R.us.blk).toFixed(1), per(R => R.op.blk).toFixed(1)],
-    ['Turnovers', per(R => R.us.to).toFixed(1), per(R => R.op.to).toFixed(1)],
-    ...(logged.length ? [
-      ['Points off turnovers', perLog(R => R.pto.us).toFixed(1), perLog(R => R.pto.opp).toFixed(1)],
-      ['Second chance points', perLog(R => R.sc.us).toFixed(1), perLog(R => R.sc.opp).toFixed(1)],
-    ] : []),
-    ['Fouls', per(R => R.us.pf).toFixed(1), per(R => R.op.pf).toFixed(1)],
-  ];
+  // ============ TEAM REPORT TAB ============
+  const avgMargin = n ? (A.ourPts - A.theirPts) / n : 0;
+  const pg = (v) => (n ? v / n : 0);
+  const summary = n ? [
+    `We are ${A.wins}-${A.losses} and ${avgMargin >= 0 ? 'outscore opponents' : 'have been outscored'} by ${Math.abs(avgMargin).toFixed(1)} points a game on average.`,
+    `We score ${f1(pg(A.ourPts))} and allow ${f1(pg(A.theirPts))}, shooting ${Math.round(pctN(A.us.fgm, A.us.fga))}% to their ${Math.round(pctN(A.op.fgm, A.op.fga))}%.`,
+    A.last5.length >= 3 ? `Last ${A.last5.length}: ${A.last5.join(' ')}.` : '',
+    A.best && A.best.ourScore > A.best.theirScore ? `Best result: a ${A.best.ourScore - A.best.theirScore} point win over ${A.best.oppName}.` : '',
+  ].filter(Boolean).join(' ') : '';
 
-  // ----- results chart -----
+  const compRows = n ? [
+    ['Points', f1(pg(A.ourPts)), f1(pg(A.theirPts)), pg(A.ourPts), pg(A.theirPts), false],
+    ['Field goal %', Math.round(pctN(A.us.fgm, A.us.fga)) + '%', Math.round(pctN(A.op.fgm, A.op.fga)) + '%', pctN(A.us.fgm, A.us.fga), pctN(A.op.fgm, A.op.fga), false],
+    ['Rebounds', f1(pg(A.us.reb)), f1(pg(A.op.reb)), A.us.reb, A.op.reb, false],
+    ['Offensive rebounds', f1(pg(A.us.oreb)), f1(pg(A.op.oreb)), A.us.oreb, A.op.oreb, false],
+    ['Assists', f1(pg(A.us.ast)), f1(pg(A.op.ast)), A.us.ast, A.op.ast, false],
+    ['Steals', f1(pg(A.us.stl)), f1(pg(A.op.stl)), A.us.stl, A.op.stl, false],
+    ['Turnovers', f1(pg(A.us.to)), f1(pg(A.op.to)), A.us.to, A.op.to, true],
+  ] : [];
+
   const metricVal = (R) => {
     if (metric === 'margin') return R.ourScore - R.theirScore;
     if (metric === 'points') return R.ourScore;
@@ -2769,21 +2973,18 @@ export function SeasonReportScreen({ team, games, players, onBack, onOpenGame })
           const v = vals[i];
           const h = (Math.abs(v) / maxAbs) * (chartH / 2 - 14);
           const signed = metric === 'margin';
+          const hh = Math.max((Math.abs(v) / maxAbs) * (chartH - 30), 3);
           return (
             <div key={i} style={{ flex: 1, minWidth: 52, textAlign: 'center' }}>
               <div style={{ height: chartH, position: 'relative' }}>
-                {signed ? (
-                  <>
-                    <div style={{ position: 'absolute', left: 0, right: 0, top: chartH / 2, height: 1, background: hair }} />
-                    <div style={{ position: 'absolute', left: '22%', right: '22%', borderRadius: 4, background: barColor(v), height: Math.max(h, 3), ...(v >= 0 ? { bottom: chartH / 2 } : { top: chartH / 2 }) }} />
-                    <div style={{ position: 'absolute', left: 0, right: 0, fontSize: 10, fontWeight: 700, color: barColor(v), ...(v >= 0 ? { bottom: chartH / 2 + h + 4 } : { top: chartH / 2 + h + 4 }) }}>{v > 0 ? '+' : ''}{v}</div>
-                  </>
-                ) : (
-                  <>
-                    <div style={{ position: 'absolute', left: '22%', right: '22%', bottom: 14, borderRadius: 4, background: barColor(v), height: Math.max((Math.abs(v) / maxAbs) * (chartH - 30), 3) }} />
-                    <div style={{ position: 'absolute', left: 0, right: 0, bottom: 14 + Math.max((Math.abs(v) / maxAbs) * (chartH - 30), 3) + 3, fontSize: 10, fontWeight: 700, color: C.text }}>{v}{metric === 'fg' ? '%' : ''}</div>
-                  </>
-                )}
+                {signed ? (<>
+                  <div style={{ position: 'absolute', left: 0, right: 0, top: chartH / 2, height: 1, background: hair }} />
+                  <div style={{ position: 'absolute', left: '22%', right: '22%', borderRadius: 4, background: barColor(v), height: Math.max(h, 3), ...(v >= 0 ? { bottom: chartH / 2 } : { top: chartH / 2 }) }} />
+                  <div style={{ position: 'absolute', left: 0, right: 0, fontSize: 10, fontWeight: 700, color: barColor(v), ...(v >= 0 ? { bottom: chartH / 2 + h + 4 } : { top: chartH / 2 + h + 4 }) }}>{v > 0 ? '+' : ''}{v}</div>
+                </>) : (<>
+                  <div style={{ position: 'absolute', left: '22%', right: '22%', bottom: 14, borderRadius: 4, background: barColor(v), height: hh }} />
+                  <div style={{ position: 'absolute', left: 0, right: 0, bottom: 14 + hh + 3, fontSize: 10, fontWeight: 700, color: C.text }}>{v}{metric === 'fg' ? '%' : ''}</div>
+                </>)}
               </div>
               <div style={{ fontSize: 10, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{(R.oppName || '').split(' ')[0]}</div>
               <div style={{ fontSize: 9, color: muted }}>{R.ourScore}–{R.theirScore}</div>
@@ -2794,153 +2995,542 @@ export function SeasonReportScreen({ team, games, players, onBack, onOpenGame })
     </div>
   );
 
-  // ----- player season lines -----
-  const pl = players.map(p => {
-    let gp = 0; const t = { pts: 0, reb: 0, ast: 0, stl: 0, blk: 0, to: 0, fgm: 0, fga: 0, tpm: 0, tpa: 0, ftm: 0, fta: 0, min: 0 };
-    RS.forEach(R => {
-      const l = R.lines.find(x => x.p.id === p.id);
-      if (!l || l.dnp) return;
-      gp += 1;
-      t.pts += l.t.pts; t.reb += l.t.reb; t.ast += l.t.ast; t.stl += l.t.stl; t.blk += l.t.blk; t.to += l.t.to;
-      t.fgm += l.t.fgm; t.fga += l.t.fga; t.tpm += l.t.tpm; t.tpa += l.t.tpa; t.ftm += l.t.ftm; t.fta += l.t.fta; t.min += l.minSec;
-    });
-    return { p, gp, t };
-  }).filter(x => x.gp > 0);
-  const scorers = [...pl].sort((a, b) => (b.t.pts / (scorerMode === 'avg' ? b.gp : 1)) - (a.t.pts / (scorerMode === 'avg' ? a.gp : 1)));
-  const val = (x, k) => (scorerMode === 'avg' ? r1(x.t[k] / x.gp).toFixed(1) : x.t[k]);
-
-  // ----- season insights (per-game averages through the same rating engine) -----
-  const avgSide = (side) => {
-    const o = {};
-    Object.keys(RS[0] ? RS[0][side] : {}).forEach(k => { o[k] = r1(per(R => R[side][k])); });
-    return o;
+  const qNote = (q) => {
+    const d = (q.us - q.opp) / q.g;
+    if (Math.abs(d) < 0.5) return 'Dead even on average.';
+    return d > 0 ? `We win this one by ${f1(d)} on average.` : `We lose this one by ${f1(-d)} on average.`;
   };
-  const INS = RS.length ? buildInsights({
-    us: avgSide('us'), op: avgSide('op'), oppName: 'opponents', hasLog: false, periodsList: [], qs: {}, lines: [], pto: null,
-    pLabel: (q) => 'Q' + q,
-  }) : { cards: [], notes: [] };
+  const nameOfId = {}; players.forEach(p => { nameOfId[p.id] = p; });
 
-  const header = (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', margin: '4px 0 14px' }}>
-      <div>
-        <div style={{ fontSize: 17, fontWeight: 800 }}>Season report</div>
-        <div style={{ fontSize: 12, color: muted, marginTop: 2 }}>{n} game{n === 1 ? '' : 's'} · <span style={{ color: C.text, fontWeight: 700 }}>{wins}-{losses}</span></div>
-      </div>
-      <div style={{ textAlign: 'right' }}>
-        <div style={{ fontSize: 26, fontWeight: 800, color: avgMargin >= 0 ? green : red, letterSpacing: -0.5 }}>{avgMargin > 0 ? '+' : ''}{avgMargin.toFixed(1)}</div>
-        <div style={{ fontSize: 10, color: muted }}>avg margin</div>
-      </div>
-    </div>
-  );
-
-  const th = { padding: '8px 0', fontSize: 10, color: muted, fontWeight: 600, textAlign: 'right', width: 62 };
-  const statsTab = n === 0 ? <Card><div style={{ color: muted, fontSize: 13 }}>No finished games with stats yet.</div></Card> : (
+  const reportTab = !n ? <Empty /> : (
     <div>
-      <Title>Us and opponents</Title>
-      <Card style={{ padding: '4px 14px' }}>
-        <div style={{ display: 'flex', alignItems: 'center' }}><div style={{ flex: 1, fontSize: 10, color: muted, padding: '8px 0' }}>Per game</div><div style={th}>BWD</div><div style={th}>OPP</div></div>
-        {rows.map(([l, a, b]) => (
-          <div key={l} style={{ display: 'flex', alignItems: 'center', padding: '9px 0', borderTop: `1px solid ${hair}` }}>
-            <div style={{ flex: 1, fontSize: 13 }}>{l}</div>
-            <div style={{ width: 62, textAlign: 'right', fontWeight: 800 }}>{a}</div>
-            <div style={{ width: 62, textAlign: 'right', color: muted }}>{b}</div>
-          </div>
-        ))}
+      <div style={{ fontSize: 15, lineHeight: 1.55, marginBottom: 6 }}>{summary}</div>
+      <Title>Us and opponents, per game</Title>
+      <Card style={{ padding: '6px 14px 14px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 10 }}><Label>{BWD}</Label><Label>OPPONENTS</Label></div>
+        {compRows.map(([label, a, b, av, bv, low]) => {
+          const mx = Math.max(av, bv, 1);
+          const aBetter = low ? av < bv : av > bv, bBetter = low ? bv < av : bv > av;
+          return (
+            <div key={label} style={{ marginTop: 12 }}>
+              <div style={{ textAlign: 'center', fontSize: 12, color: muted, marginBottom: 4 }}>{label}</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div style={{ width: 44, textAlign: 'right', fontSize: 17, fontWeight: 800, color: aBetter ? C.text : muted }}>{a}</div>
+                <div style={{ flex: 1, display: 'flex', gap: 3 }}>
+                  <div style={{ flex: 1, height: 8, borderRadius: 4, background: 'rgba(255,255,255,0.07)', display: 'flex', justifyContent: 'flex-end', overflow: 'hidden' }}><div style={{ width: `${(av / mx) * 100}%`, background: aBetter ? C.gold : '#6b7280', borderRadius: 4 }} /></div>
+                  <div style={{ flex: 1, height: 8, borderRadius: 4, background: 'rgba(255,255,255,0.07)', overflow: 'hidden' }}><div style={{ width: `${(bv / mx) * 100}%`, background: bBetter ? '#4f7cd9' : '#6b7280', borderRadius: 4 }} /></div>
+                </div>
+                <div style={{ width: 44, fontSize: 17, fontWeight: 800, color: bBetter ? C.text : muted }}>{b}</div>
+              </div>
+            </div>
+          );
+        })}
       </Card>
+
       <Title right={<div style={{ width: 230 }}><Seg small value={metric} onChange={setMetric} options={[['margin', 'Margin'], ['points', 'Points'], ['fg', 'FG %'], ['turnovers', 'TO']]} /></div>}>Results</Title>
       <Card>{results}</Card>
-      <Title right={<div style={{ width: 150 }}><Seg small value={scorerMode} onChange={setScorerMode} options={[['avg', 'Per game'], ['tot', 'Totals']]} /></div>}>Top scorers</Title>
+
+      <Title>Quarter by quarter, average</Title>
+      {A.quarters.length === 0 ? <Card><div style={{ color: muted, fontSize: 13 }}>Quarter scoring needs saved play logs.</div></Card> : (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          {A.quarters.map(q => {
+            const us = q.us / q.g, op = q.opp / q.g, tot = Math.max(us + op, 1);
+            return (
+              <Card key={q.label}>
+                <Label>{q.label}</Label>
+                <div style={{ fontSize: 22, fontWeight: 800, margin: '4px 0 8px' }}>{f1(us)}<span style={{ color: muted, fontWeight: 500 }}> – </span>{f1(op)}</div>
+                <div style={{ display: 'flex', height: 5, borderRadius: 3, overflow: 'hidden', background: 'rgba(255,255,255,0.08)' }}><div style={{ width: `${(us / tot) * 100}%`, background: us >= op ? C.gold : '#6b7280' }} /></div>
+                <div style={{ fontSize: 11, color: muted, marginTop: 8, lineHeight: 1.4 }}>{qNote(q)}</div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      <Title>Top performers</Title>
       <Card style={{ padding: '4px 14px' }}>
-        <div style={{ display: 'flex', alignItems: 'center' }}><div style={{ flex: 1, fontSize: 10, color: muted, padding: '8px 0' }}>Player</div>{['Pts', 'Reb', 'Ast'].map(h => <div key={h} style={{ ...th, width: 46 }}>{h}</div>)}</div>
-        {scorers.map((x, i) => (
-          <div key={x.p.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 0', borderTop: `1px solid ${hair}` }}>
-            <div style={{ width: 14, fontSize: 11, color: muted }}>{i + 1}</div>
-            <Avatar name={x.p.name} size={24} />
-            <div style={{ flex: 1, fontSize: 13, fontWeight: 600 }}>{shortName(x.p.name)}</div>
-            <div style={{ width: 46, textAlign: 'right', fontWeight: 800 }}>{val(x, 'pts')}</div>
-            <div style={{ width: 46, textAlign: 'right', color: muted }}>{val(x, 'reb')}</div>
-            <div style={{ width: 46, textAlign: 'right', color: muted }}>{val(x, 'ast')}</div>
+        {pl.slice(0, 5).map((x, i) => (
+          <div key={x.p.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0', borderTop: i ? `1px solid ${hair}` : 'none' }}>
+            <div style={{ width: 16, color: muted, fontSize: 12, fontWeight: 700 }}>{i + 1}</div>
+            <Avatar name={x.p.name} />
+            <div style={{ flex: 1, fontWeight: 600 }}>{x.p.name}</div>
+            <div style={{ fontSize: 12, color: muted }}>{f1(x.S.t.reb / x.S.gp)} reb · {f1(x.S.t.ast / x.S.gp)} ast</div>
+            <div style={{ fontWeight: 800, width: 54, textAlign: 'right' }}>{f1(x.S.t.pts / x.S.gp)}<span style={{ color: muted, fontSize: 11, fontWeight: 500 }}> ppg</span></div>
           </div>
         ))}
       </Card>
+
+      {A.lineups.length > 0 && (<>
+        <Title right={<Label>by plus/minus</Label>}>Best lineups</Title>
+        <Card style={{ padding: '4px 14px' }}>
+          {A.lineups.slice(0, 4).map((l, i) => (
+            <div key={i} style={{ padding: '10px 0', borderTop: i ? `1px solid ${hair}` : 'none' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 4 }}>{l.ids.map(id => <Avatar key={id} name={nameOfId[id]?.name} size={24} />)}</div>
+                <div style={{ fontWeight: 800, color: l.net > 0 ? green : l.net < 0 ? red : muted }}>{l.net > 0 ? '+' : ''}{l.net}</div>
+              </div>
+              <div style={{ fontSize: 11, color: muted, marginTop: 6 }}>{l.ids.map(id => shortName(nameOfId[id]?.name)).join(', ')} · scored {l.f}, allowed {l.a}</div>
+            </div>
+          ))}
+        </Card>
+      </>)}
+
+      <Title>Games</Title>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {[...RS].reverse().map((R, i) => {
+          const g = fin[fin.length - 1 - i];
+          const won = R.ourScore > R.theirScore;
+          const d = g.meta?.date ? new Date(g.meta.date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+          return (
+            <button key={g.id} onClick={() => onOpenGame && onOpenGame(g)} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 14px', background: surface, border: `1px solid ${hair}`, borderRadius: 16, color: C.text, cursor: 'pointer', textAlign: 'left', boxShadow: 'none' }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 11, color: muted }}>{d}</div>
+                <div style={{ fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>vs {R.oppName}</div>
+              </div>
+              <div style={{ fontSize: 11, fontWeight: 800, color: won ? green : red }}>{R.ourScore === R.theirScore ? 'T' : won ? 'W' : 'L'}</div>
+              <div style={{ fontSize: 18, fontWeight: 800, minWidth: 64, textAlign: 'right' }}>{R.ourScore}<span style={{ color: muted, fontWeight: 500 }}>–</span>{R.theirScore}</div>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 
-  const insightsTab = n === 0 ? null : (
+  // ============ BOX SCORE TAB ============
+  const th = { padding: '8px 10px', fontSize: 10, color: muted, fontWeight: 600, textAlign: 'center', whiteSpace: 'nowrap', letterSpacing: 0.4 };
+  const td = { padding: '10px 10px', fontSize: 13, textAlign: 'center', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' };
+  const stickyCell = { position: 'sticky', left: 0, background: '#14172a', zIndex: 1 };
+  const avg = boxMode === 'avg';
+  const val = (S, k) => (avg ? f1(S.t[k] / S.gp) : S.t[k]);
+  const BCOLS = [
+    ['GP', (S) => S.gp, null],
+    ['MIN', (S) => (avg ? fmtMin(S.t.min / S.gp) : fmtMin(S.t.min)), null],
+    ['PTS', (S) => val(S, 'pts'), (S) => S.t.pts / S.gp],
+    ['FG', (S) => (avg ? `${f1(S.t.fgm / S.gp)}-${f1(S.t.fga / S.gp)}` : `${S.t.fgm}-${S.t.fga}`), null],
+    ['FG%', (S) => pctS(S.t.fgm, S.t.fga), null],
+    ['3P%', (S) => pctS(S.t.tpm, S.t.tpa), null],
+    ['FT%', (S) => pctS(S.t.ftm, S.t.fta), null],
+    ['REB', (S) => val(S, 'reb'), (S) => S.t.reb / S.gp],
+    ['AST', (S) => val(S, 'ast'), (S) => S.t.ast / S.gp],
+    ['STL', (S) => val(S, 'stl'), (S) => S.t.stl / S.gp],
+    ['BLK', (S) => val(S, 'blk'), (S) => S.t.blk / S.gp],
+    ['TO', (S) => val(S, 'to'), null],
+    ['PF', (S) => val(S, 'pf'), null],
+    ['EFF', (S) => (avg ? f1(S.t.eff / S.gp) : S.t.eff), (S) => S.t.eff / S.gp],
+    ['PER', (S) => (S.t.min > 0 ? (S.t.eff / (S.t.min / 60)).toFixed(1) : '—'), null],
+  ];
+  const teamS = n ? { gp: n, t: { pts: A.ourPts, fgm: A.us.fgm, fga: A.us.fga, tpm: A.us.tpm, tpa: A.us.tpa, ftm: A.us.ftm, fta: A.us.fta, reb: A.us.reb, ast: A.us.ast, stl: A.us.stl, blk: A.us.blk, to: A.us.to, pf: A.us.pf, min: 0, eff: pl.reduce((a, x) => a + x.S.t.eff, 0) } } : null;
+  const oppS = n ? { gp: n, t: { pts: A.theirPts, fgm: A.op.fgm, fga: A.op.fga, tpm: A.op.tpm, tpa: A.op.tpa, ftm: A.op.ftm, fta: A.op.fta, reb: A.op.reb, ast: A.op.ast, stl: A.op.stl, blk: A.op.blk, to: A.op.to, pf: A.op.pf, min: 0, eff: 0 } } : null;
+  const boxTab = !n ? <Empty /> : (
+    <div>
+      <Seg value={boxMode} onChange={setBoxMode} options={[['avg', 'Per game'], ['tot', 'Season totals']]} />
+      <div style={{ fontSize: 11, color: muted, margin: '8px 2px' }}>Swipe sideways for more columns.</div>
+      <div style={{ overflowX: 'auto', border: `1px solid ${hair}`, borderRadius: 16, background: surface }}>
+        <table style={{ borderCollapse: 'collapse', minWidth: 800, width: '100%' }}>
+          <thead><tr>
+            <th style={{ ...th, ...stickyCell, textAlign: 'left', paddingLeft: 14, minWidth: 130 }}>PLAYER</th>
+            {BCOLS.map(c => <th key={c[0]} style={th}>{c[0]}</th>)}
+          </tr></thead>
+          <tbody>
+            {pl.map(x => (
+              <tr key={x.p.id} style={{ borderTop: `1px solid ${hair}` }}>
+                <td style={{ ...td, ...stickyCell, textAlign: 'left', paddingLeft: 14, fontWeight: 600 }}>{shortName(x.p.name)}</td>
+                {BCOLS.map(c => {
+                  const best = c[2] ? Math.max(...pl.map(y => c[2](y.S))) : null;
+                  const lead = best != null && best > 0 && c[2](x.S) === best;
+                  return <td key={c[0]} style={{ ...td, background: lead ? 'rgba(74,222,128,0.16)' : 'transparent', color: lead ? green : C.text, fontWeight: lead ? 800 : 500 }}>{c[1](x.S)}</td>;
+                })}
+              </tr>
+            ))}
+            {[['TEAM', teamS], ['OPP', oppS]].map(([lab, S]) => (
+              <tr key={lab} style={{ borderTop: `1px solid ${hair}`, background: 'rgba(255,255,255,0.04)' }}>
+                <td style={{ ...td, ...stickyCell, textAlign: 'left', paddingLeft: 14, fontWeight: 800, background: '#1a1d31' }}>{lab}</td>
+                {BCOLS.map(c => <td key={c[0]} style={{ ...td, fontWeight: 800 }}>{c[0] === 'MIN' || c[0] === 'PER' || (lab === 'OPP' && c[0] === 'EFF') ? '' : c[1](S)}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+
+  // ============ INSIGHTS TAB ============
+  const per100 = (pts, poss) => (poss > 0 ? ((pts / poss) * 100).toFixed(1) : '–');
+  const ffx = (t, o) => ({
+    efg: t.fga ? (((t.fgm + 0.5 * t.tpm) / t.fga) * 100).toFixed(1) + '%' : '–',
+    to: (t.fga + 0.44 * t.fta + t.to) > 0 ? ((t.to / (t.fga + 0.44 * t.fta + t.to)) * 100).toFixed(1) + '%' : '–',
+    orb: (t.oreb + o.dreb) > 0 ? ((t.oreb / (t.oreb + o.dreb)) * 100).toFixed(1) + '%' : '–',
+    ftr: t.fga ? ((t.ftm / t.fga) * 100).toFixed(1) + '%' : '–',
+  });
+  const Row2 = ({ label, a, b, sub }) => (
+    <div style={{ display: 'flex', alignItems: 'center', padding: '9px 0', borderTop: `1px solid ${hair}` }}>
+      <div style={{ flex: 1, fontSize: 13 }}>{label}{sub && <span style={{ color: muted, fontSize: 11 }}>  {sub}</span>}</div>
+      <div style={{ width: 62, textAlign: 'right', fontWeight: 700 }}>{a}</div>
+      <div style={{ width: 62, textAlign: 'right', color: muted }}>{b == null ? '' : b}</div>
+    </div>
+  );
+  const HeadRow = ({ a, b }) => (
+    <div style={{ display: 'flex', marginBottom: 2 }}>
+      <div style={{ flex: 1 }} />
+      <div style={{ width: 62, textAlign: 'right', fontSize: 10, color: muted, fontWeight: 600 }}>{a}</div>
+      <div style={{ width: 62, textAlign: 'right', fontSize: 10, color: muted, fontWeight: 600 }}>{b}</div>
+    </div>
+  );
+  const avgSide = (side) => {
+    const o = {};
+    NUM_KEYS.forEach(k => { o[k] = r1((A[side][k]) / n); });
+    return o;
+  };
+  const INS = n ? buildInsights({ us: avgSide('us'), op: avgSide('op'), oppName: 'opponents', hasLog: false, periodsList: [], qs: {}, lines: [], pto: null, pLabel: (q) => 'Q' + q }) : { cards: [] };
+  const seasonNotes = [];
+  if (n) {
+    const wq = [...A.quarters].sort((a, b) => (a.us - a.opp) / a.g - (b.us - b.opp) / b.g)[0];
+    if (wq && (wq.us - wq.opp) / wq.g < -1) seasonNotes.push({ title: `${wq.label} is our weakest quarter`, text: `We are outscored by ${f1((wq.opp - wq.us) / wq.g)} on average in ${wq.label}. That is the stretch to work on in practice and with substitution patterns.` });
+    if ((A.us.fta - A.us.ftm) / n >= 3) seasonNotes.push({ title: 'Free throws are costing points', text: `We miss ${f1((A.us.fta - A.us.ftm) / n)} free throws a game, shooting ${Math.round(pctN(A.us.ftm, A.us.fta))}% at the line.` });
+    if ((A.us.to - A.op.to) / n >= 3) seasonNotes.push({ title: 'Turnovers are the biggest swing', text: `We commit ${f1(A.us.to / n)} a game to their ${f1(A.op.to / n)}.${A.loggedN ? ` They score ${f1(A.ptoOp / A.loggedN)} points a game off our turnovers.` : ''}` });
+    pl.filter(x => x.S.t.pf / x.S.gp >= 3).slice(0, 2).forEach(x => seasonNotes.push({ title: `Foul trouble: ${x.p.name}`, text: `Averaging ${f1(x.S.t.pf / x.S.gp)} fouls a game. Limiting early fouls keeps them available late.` }));
+    if (pl[0] && A.ourPts > 0 && (pl[0].S.t.pts / A.ourPts) >= 0.35) seasonNotes.push({ title: `Scoring leans on ${pl[0].p.name}`, text: `${Math.round((pl[0].S.t.pts / A.ourPts) * 100)}% of our points come from one player. Finding a second option takes pressure off.` });
+  }
+  const insightsTab = !n ? <Empty /> : (
     <div>
       <Card>
-        <div style={{ fontSize: 15, lineHeight: 1.55 }}>
-          We are {wins}-{losses} and {avgMargin >= 0 ? 'outscore opponents' : 'have been outscored'} by {Math.abs(avgMargin).toFixed(1)} points a game on average. We average {per(R => R.ourScore).toFixed(1)} points against {per(R => R.theirScore).toFixed(1)} allowed, shooting {Math.round(fgPct('us'))}% to their {Math.round(fgPct('op'))}%.
-        </div>
-        <div style={{ fontSize: 11, color: muted, marginTop: 10 }}>Summarised from {n} games, shown as per-game averages</div>
+        <div style={{ fontSize: 15, lineHeight: 1.55 }}>{summary}</div>
+        <Label style={{ marginTop: 10 }}>Summarised from {n} games, shown as per-game averages</Label>
       </Card>
-      <Title>What stands out</Title>
+      <Title>Efficiency per 100 possessions</Title>
+      <Card>
+        <Row2 label="Offensive rating" a={per100(A.ourPts, A.possUs)} />
+        <Row2 label="Defensive rating" a={per100(A.theirPts, A.possOp)} />
+        <Row2 label="Pace" a={`${Math.round((A.possUs + A.possOp) / 2 / n)} poss`} />
+      </Card>
+      <Title>Four factors</Title>
+      <Card>
+        <HeadRow a={BWD} b="OPP" />
+        <Row2 label="Effective FG%" a={ffx(A.us, A.op).efg} b={ffx(A.op, A.us).efg} />
+        <Row2 label="Turnover rate" a={ffx(A.us, A.op).to} b={ffx(A.op, A.us).to} />
+        <Row2 label="Off. rebound rate" a={ffx(A.us, A.op).orb} b={ffx(A.op, A.us).orb} />
+        <Row2 label="Free throw rate" a={ffx(A.us, A.op).ftr} b={ffx(A.op, A.us).ftr} />
+      </Card>
+      <Title>Shot diet, points per shot</Title>
+      {ZONES.every(z => A.zUs[z].a === 0) ? <Card><div style={{ color: muted, fontSize: 13 }}>Shot locations were not tagged.</div></Card> : (
+        <Card>
+          <HeadRow a="PPS" b="MADE" />
+          {ZONES.map(z => {
+            const s = A.zUs[z]; const pts = s.m * (z === 'Corner three' || z === 'Above the break' ? 3 : 2);
+            return <Row2 key={z} label={z} sub={`${s.a} shots`} a={s.a ? (pts / s.a).toFixed(2) : '–'} b={`${s.m}/${s.a}`} />;
+          })}
+        </Card>
+      )}
+      {A.loggedN > 0 && (<>
+        <Title>Swing stats, per game</Title>
+        <Card>
+          <HeadRow a={BWD} b="OPP" />
+          <Row2 label="Points off turnovers" a={f1(A.ptoUs / A.loggedN)} b={f1(A.ptoOp / A.loggedN)} />
+          <Row2 label="Second chance points" a={f1(A.scUs / A.loggedN)} b={f1(A.scOp / A.loggedN)} />
+        </Card>
+      </>)}
+      <Title>What stood out</Title>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         {INS.cards.map(c => (
           <div key={c.title} style={{ paddingBottom: 14, borderBottom: `1px solid ${hair}` }}>
             <div style={{ fontSize: 14, fontWeight: 800 }}>{c.title} <span style={{ color: RATING_COLOR[c.rating], fontWeight: 700, fontSize: 13, marginLeft: 6 }}>{c.rating}</span></div>
-            <div style={{ fontSize: 13, color: muted, lineHeight: 1.55, marginTop: 4 }}>{c.text.replace(/ of our (\d+(\.\d+)?) baskets/, ' of our $1 baskets per game')}</div>
+            <div style={{ fontSize: 13, color: muted, lineHeight: 1.55, marginTop: 4 }}>{c.text}</div>
           </div>
         ))}
       </div>
+      {seasonNotes.length > 0 && <Title>Coaching points</Title>}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {seasonNotes.slice(0, 5).map(x => <div key={x.title}><div style={{ fontSize: 14, fontWeight: 800 }}>{x.title}</div><div style={{ fontSize: 13, color: muted, lineHeight: 1.55, marginTop: 4 }}>{x.text}</div></div>)}
+      </div>
     </div>
   );
 
-  const playersTab = (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      {[...pl].sort((a, b) => b.t.pts / b.gp - a.t.pts / a.gp).map(x => (
-        <Card key={x.p.id}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
-            <Avatar name={x.p.name} size={34} />
-            <div style={{ flex: 1 }}>
-              <div style={{ fontWeight: 800 }}>{x.p.name}</div>
-              <div style={{ fontSize: 11, color: muted }}>#{x.p.number || '–'} · {x.gp} game{x.gp === 1 ? '' : 's'} · {fmtMin(x.t.min / x.gp)} min</div>
-            </div>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10 }}>
-            {[['PPG', r1(x.t.pts / x.gp).toFixed(1)], ['RPG', r1(x.t.reb / x.gp).toFixed(1)], ['APG', r1(x.t.ast / x.gp).toFixed(1)], ['SPG', r1(x.t.stl / x.gp).toFixed(1)],
-              ['FG%', pctS(x.t.fgm, x.t.fga)], ['3P%', pctS(x.t.tpm, x.t.tpa)], ['FT%', pctS(x.t.ftm, x.t.fta)], ['TO', r1(x.t.to / x.gp).toFixed(1)]].map(([l, v]) => (
-              <div key={l}><div style={{ fontSize: 10, color: muted }}>{l}</div><div style={{ fontSize: 17, fontWeight: 800 }}>{v}</div></div>
-            ))}
-          </div>
-        </Card>
-      ))}
-    </div>
-  );
-
-  const matchesTab = (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      {[...RS].reverse().map((R, i) => {
-        const g = fin[fin.length - 1 - i];
-        const won = R.ourScore > R.theirScore;
-        const d = g.meta?.date ? new Date(g.meta.date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+  // ============ STATS TAB ============
+  const rowsBy = (fn) => pl.map(x => ({ id: x.p.id, name: x.p.name, v: fn(x.S) })).sort((a, b) => b.v - a.v);
+  const barRows = (rows, fmt) => {
+    const mx = Math.max(...rows.map(r => r.v), 0.01);
+    return rows.filter(r => r.v > 0).map(r => (
+      <div key={r.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '7px 0' }}>
+        <Avatar name={r.name} />
+        <div style={{ width: 96, fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{shortName(r.name)}</div>
+        <Bar value={r.v} max={mx} />
+        <div style={{ width: 44, textAlign: 'right', fontWeight: 800 }}>{fmt ? fmt(r.v) : f1(r.v)}</div>
+      </div>
+    ));
+  };
+  const allShots = (isOpp) => RS.flatMap(R => R.shotLog.filter(s => (s.playerId === 'OPP') === isOpp && typeof s.x === 'number'));
+  const zoneCard = (zs, isOpp) => (
+    <Card style={{ marginTop: 10, padding: '4px 14px' }}>
+      {ZONES.map((z, i) => {
+        const s = zs[z]; const mx = Math.max(...ZONES.map(k => zs[k].a), 1);
         return (
-          <button key={g.id} onClick={() => onOpenGame && onOpenGame(g)} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '12px 14px', background: surface, border: `1px solid ${hair}`, borderRadius: 16, color: C.text, cursor: 'pointer', textAlign: 'left', boxShadow: 'none' }}>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 11, color: muted }}>{d}</div>
-              <div style={{ fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>vs {R.oppName}</div>
-            </div>
-            <div style={{ fontSize: 11, fontWeight: 800, color: won ? green : red }}>{R.ourScore === R.theirScore ? 'T' : won ? 'W' : 'L'}</div>
-            <div style={{ fontSize: 18, fontWeight: 800, minWidth: 64, textAlign: 'right' }}>{R.ourScore}<span style={{ color: muted, fontWeight: 500 }}>–</span>{R.theirScore}</div>
-          </button>
+          <div key={z} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 0', borderTop: i ? `1px solid ${hair}` : 'none' }}>
+            <div style={{ width: 106, fontSize: 13 }}>{z}</div>
+            <Bar value={s.a} max={mx} color={isOpp ? '#4f7cd9' : C.gold} />
+            <div style={{ width: 76, textAlign: 'right', fontSize: 12 }}><b>{s.m}/{s.a}</b> <span style={{ color: muted }}>{pctS(s.m, s.a)}</span></div>
+          </div>
         );
       })}
+    </Card>
+  );
+  let statsBody = null;
+  if (n) {
+    if (sSide === 'team' && sCat === 'offense') {
+      statsBody = (<div>
+        <Title style={{ marginTop: 18 }}>Points per game</Title><Card>{barRows(rowsBy(S => S.t.pts / S.gp))}</Card>
+        <Title>Assists per game</Title><Card>{barRows(rowsBy(S => S.t.ast / S.gp))}</Card>
+        <Title>Shooting</Title>
+        <Card><div style={{ display: 'flex', flexWrap: 'wrap', gap: 14 }}>
+          <Big label="Field goals" value={pctS(A.us.fgm, A.us.fga)} sub={`${f1(A.us.fgm / n)} of ${f1(A.us.fga / n)} a game`} />
+          <Big label="Threes" value={pctS(A.us.tpm, A.us.tpa)} sub={`${f1(A.us.tpm / n)} of ${f1(A.us.tpa / n)}`} />
+          <Big label="Free throws" value={pctS(A.us.ftm, A.us.fta)} sub={`${f1(A.us.ftm / n)} of ${f1(A.us.fta / n)}`} />
+        </div></Card>
+        <Title right={<div style={{ width: 150 }}><Seg small value={shotSide} onChange={setShotSide} options={[['us', BWD], ['opp', 'Opponents']]} /></div>}>Where they shot</Title>
+        <CourtSVG shots={allShots(shotSide === 'opp')} courtColor={court} laneColor={lane} />
+        {zoneCard(shotSide === 'opp' ? A.zOp : A.zUs, shotSide === 'opp')}
+      </div>);
+    } else if (sSide === 'team' && sCat === 'defense') {
+      statsBody = (<div>
+        <Card style={{ marginTop: 18 }}><div style={{ display: 'flex', flexWrap: 'wrap', gap: 18 }}>
+          <Big label="Points allowed" value={f1(A.theirPts / n)} />
+          <Big label="Opponent FG%" value={pctS(A.op.fgm, A.op.fga)} />
+          <Big label="Def. rebounds" value={f1(A.us.dreb / n)} sub={`of ${f1(A.op.misses / n)} misses`} />
+          <Big label="Steals" value={f1(A.us.stl / n)} sub={`OPP ${f1(A.op.stl / n)}`} />
+          <Big label="Blocks" value={f1(A.us.blk / n)} sub={`OPP ${f1(A.op.blk / n)}`} />
+        </div></Card>
+        <Title>Defensive rebounds per game</Title><Card>{barRows(rowsBy(S => S.t.dreb / S.gp))}</Card>
+        <Title>Steals per game</Title><Card>{barRows(rowsBy(S => S.t.stl / S.gp))}</Card>
+        <Title>Blocks per game</Title><Card>{barRows(rowsBy(S => S.t.blk / S.gp))}</Card>
+      </div>);
+    } else if (sSide === 'team') {
+      statsBody = (<div>
+        <Card style={{ marginTop: 18 }}><div style={{ display: 'flex', flexWrap: 'wrap', gap: 18 }}>
+          <Big label="Turnovers" value={f1(A.us.to / n)} sub={`OPP ${f1(A.op.to / n)}`} />
+          <Big label="Fouls" value={f1(A.us.pf / n)} sub={`OPP ${f1(A.op.pf / n)}`} />
+          <Big label="Free throws" value={pctS(A.us.ftm, A.us.fta)} sub={`${f1(A.us.ftm / n)} of ${f1(A.us.fta / n)}`} />
+        </div></Card>
+        <Title>Turnovers per game</Title><Card>{barRows(rowsBy(S => S.t.to / S.gp))}</Card>
+        <Title>Fouls per game</Title><Card>{barRows(rowsBy(S => S.t.pf / S.gp))}</Card>
+      </div>);
+    } else {
+      statsBody = (<div>
+        <Card style={{ marginTop: 18 }}><div style={{ display: 'flex', flexWrap: 'wrap', gap: 18 }}>
+          <Big label="Points" value={f1(A.theirPts / n)} />
+          <Big label="Field goal %" value={pctS(A.op.fgm, A.op.fga)} />
+          <Big label="Threes" value={pctS(A.op.tpm, A.op.tpa)} />
+          <Big label="Rebounds" value={f1(A.op.reb / n)} />
+          <Big label="Turnovers" value={f1(A.op.to / n)} />
+          <Big label="Fouls" value={f1(A.op.pf / n)} />
+        </div></Card>
+        <Title>Where they shot</Title>
+        <CourtSVG shots={allShots(true)} courtColor={court} laneColor={lane} />
+        {zoneCard(A.zOp, true)}
+      </div>);
+    }
+  }
+  const statsTab = !n ? <Empty /> : (
+    <div>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <select value={sSide} onChange={e => setSSide(e.target.value)} style={{ flex: 1, padding: '9px 10px', background: 'rgba(255,255,255,0.07)', border: 'none', color: C.text, fontSize: 13, fontWeight: 600 }}>
+          <option value="team">Team</option><option value="opp">Opposition</option>
+        </select>
+        {sSide === 'team' && (
+          <select value={sCat} onChange={e => setSCat(e.target.value)} style={{ flex: 1, padding: '9px 10px', background: 'rgba(255,255,255,0.07)', border: 'none', color: C.text, fontSize: 13, fontWeight: 600 }}>
+            <option value="offense">Offense</option><option value="defense">Defense</option><option value="turnovers">Turnovers & fouls</option>
+          </select>
+        )}
+      </div>
+      {statsBody}
     </div>
   );
 
+  // ============ PLAYER TAB ============
+  const selPl = playerSel || (pl[0] && pl[0].p.id);
+  const PX = pl.find(x => x.p.id === selPl) || null;
+  const PCARDS = PX ? seasonPlayerCards(PX.p.name, PX.S) : [];
+  const PSUM = PX ? seasonPlayerSummary(PX.p.name, PX.S) : '';
+  const playerTab = !n ? <Empty /> : (
+    <div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: '4px 0 12px' }}>
+        {pl.map(x => (
+          <button key={x.p.id} onClick={() => setPlayerSel(x.p.id)} style={{ padding: '6px 11px', borderRadius: 999, border: 'none', fontSize: 12, fontWeight: x.p.id === selPl ? 700 : 500, background: x.p.id === selPl ? 'rgba(255,255,255,0.15)' : 'rgba(255,255,255,0.06)', color: x.p.id === selPl ? C.gold : muted, cursor: 'pointer', boxShadow: 'none' }}>{shortName(x.p.name)}</button>
+        ))}
+      </div>
+      {PX && (() => {
+        const S = PX.S, g = S.gp;
+        const mx = Math.max(...S.log.map(x => x.l.t.pts), 1);
+        return (
+          <div>
+            <Card>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <Avatar name={PX.p.name} size={44} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 18, fontWeight: 800 }}>{PX.p.name}</div>
+                  <div style={{ fontSize: 12, color: muted, marginTop: 2 }}>#{PX.p.number || '–'} · {g} game{g === 1 ? '' : 's'} · {fmtMin(S.t.min / g)} per game</div>
+                </div>
+                <div style={{ textAlign: 'right' }}><div style={{ fontSize: 38, fontWeight: 800, lineHeight: 1, letterSpacing: -1 }}>{f1(S.t.pts / g)}</div><div style={{ fontSize: 10, color: muted, marginTop: 2 }}>PPG</div></div>
+              </div>
+            </Card>
+            <div style={{ fontSize: 15, lineHeight: 1.55, margin: '14px 0 0' }}>{PSUM}</div>
+            <Title>Season line</Title>
+            <Card><div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 16 }}>
+              {[['PPG', f1(S.t.pts / g)], ['RPG', f1(S.t.reb / g)], ['APG', f1(S.t.ast / g)], ['SPG', f1(S.t.stl / g)],
+                ['BPG', f1(S.t.blk / g)], ['TO', f1(S.t.to / g)], ['PF', f1(S.t.pf / g)], ['MPG', fmtMin(S.t.min / g)],
+                ['FG%', pctS(S.t.fgm, S.t.fga)], ['3P%', pctS(S.t.tpm, S.t.tpa)], ['FT%', pctS(S.t.ftm, S.t.fta)], ['TS%', S.ts ? S.ts.toFixed(0) + '%' : '–']].map(([a, b]) => (
+                <div key={a}><Label>{a}</Label><div style={{ fontSize: 20, fontWeight: 800, marginTop: 2 }}>{b}</div></div>
+              ))}
+            </div></Card>
+            <Title>Points by game</Title>
+            <Card><div style={{ overflowX: 'auto' }}><div style={{ display: 'flex', gap: 8, minWidth: Math.max(S.log.length * 48, 260), alignItems: 'flex-end', height: 130 }}>
+              {S.log.map((x, i) => {
+                const h = Math.max((x.l.t.pts / mx) * 80, 3);
+                return (
+                  <div key={i} style={{ flex: 1, minWidth: 40, textAlign: 'center' }}>
+                    <div style={{ fontSize: 10, fontWeight: 700, marginBottom: 2 }}>{x.l.t.pts}</div>
+                    <div style={{ height: h, margin: '0 22%', borderRadius: 4, background: x.R.ourScore > x.R.theirScore ? green : C.gold }} />
+                    <div style={{ fontSize: 9, color: muted, marginTop: 4, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{(x.R.oppName || '').split(' ')[0]}</div>
+                  </div>
+                );
+              })}
+            </div></div></Card>
+            <Title>Game log</Title>
+            <div style={{ overflowX: 'auto', border: `1px solid ${hair}`, borderRadius: 16, background: surface }}>
+              <table style={{ borderCollapse: 'collapse', minWidth: 560, width: '100%' }}>
+                <thead><tr>
+                  <th style={{ ...th, ...stickyCell, textAlign: 'left', paddingLeft: 14, minWidth: 110 }}>OPPONENT</th>
+                  {['', 'MIN', 'PTS', 'FG', 'REB', 'AST', 'STL', 'TO'].map((h, i) => <th key={i} style={th}>{h}</th>)}
+                </tr></thead>
+                <tbody>
+                  {[...S.log].reverse().map((x, i) => {
+                    const won = x.R.ourScore > x.R.theirScore;
+                    return (
+                      <tr key={i} style={{ borderTop: `1px solid ${hair}` }}>
+                        <td style={{ ...td, ...stickyCell, textAlign: 'left', paddingLeft: 14, fontWeight: 600 }}>{(x.R.oppName || '').slice(0, 14)}</td>
+                        <td style={{ ...td, color: won ? green : red, fontWeight: 800 }}>{won ? 'W' : 'L'}</td>
+                        <td style={td}>{fmtMin(x.l.minSec)}</td>
+                        <td style={{ ...td, fontWeight: 800 }}>{x.l.t.pts}</td>
+                        <td style={td}>{x.l.t.fgm}-{x.l.t.fga}</td>
+                        <td style={td}>{x.l.t.reb}</td>
+                        <td style={td}>{x.l.t.ast}</td>
+                        <td style={td}>{x.l.t.stl}</td>
+                        <td style={td}>{x.l.t.to}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {S.shots.length > 0 && (<>
+              <Title>Season shot chart</Title>
+              <CourtSVG shots={S.shots} courtColor={court} laneColor={lane} />
+              {zoneCard(S.zones, false)}
+            </>)}
+            <Title>What stood out</Title>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {PCARDS.map(c => (
+                <div key={c.title} style={{ paddingBottom: 14, borderBottom: `1px solid ${hair}` }}>
+                  <div style={{ fontSize: 14, fontWeight: 800 }}>{c.title} <span style={{ color: RATING_COLOR[c.rating], fontWeight: 700, fontSize: 13, marginLeft: 6 }}>{c.rating}</span></div>
+                  <div style={{ fontSize: 13, color: muted, lineHeight: 1.55, marginTop: 4 }}>{c.text}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+
+  // ============ EXPORT ============
+  const infoForExport = () => ({ teamTitle: `${teamName || BWD}${team?.name ? ' · ' + team.name : ''}` });
+  const makeImage = async () => {
+    if (!n) return;
+    try {
+      let blob, name;
+      if (tab === 'player' && PX) {
+        blob = await drawSeasonPlayerCard(C, PX.p.name, PX.p.number, PX.S, PSUM, infoForExport());
+        name = `${PX.p.name.replace(/[^A-Za-z0-9 ]/g, '')} season.png`;
+      } else {
+        blob = await drawSeasonTeamCard(C, A, pl, infoForExport());
+        name = 'BWD season report.png';
+      }
+      setImgModal({ url: URL.createObjectURL(blob), blob, name });
+    } catch (e) { alert('Could not make the image. Try again.'); }
+  };
+  const shareImage = async () => {
+    if (!imgModal) return;
+    try {
+      const file = new File([imgModal.blob], imgModal.name, { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: imgModal.name });
+      else { const a = document.createElement('a'); a.href = imgModal.url; a.download = imgModal.name; document.body.appendChild(a); a.click(); a.remove(); }
+    } catch (e) { /* cancelled */ }
+  };
+  const exportPdf = () => {
+    if (!n) return;
+    const w = window.open('', '_blank');
+    if (!w) { alert('Allow pop-ups for this site to export the PDF.'); return; }
+    try { w.document.write('<p style="font-family:sans-serif;padding:24px;color:#333">Preparing PDF…</p>'); } catch (e) { /* ignore */ }
+    pdfWinRef.current = w;
+    setPdfJob(tab === 'player' ? 'player' : 'team');
+  };
+  useEffect(() => {
+    if (!pdfJob) return undefined;
+    const id = setTimeout(() => {
+      const w = pdfWinRef.current, node = printRef.current;
+      if (!w || !node) { setPdfJob(null); return; }
+      const title = pdfJob === 'player' && PX ? PX.p.name + ' season' : 'Season report';
+      const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title.replace(/[<>&]/g, '')}</title><style>${PRINT_CSS}</style></head><body>${node.innerHTML}</body></html>`;
+      w.document.open(); w.document.write(html); w.document.close();
+      setTimeout(() => { try { w.focus(); w.print(); } catch (e) { /* ignore */ } }, 600);
+      setPdfJob(null);
+    }, 200);
+    return () => clearTimeout(id);
+  }, [pdfJob]);
+
+  const pill = { background: 'rgba(255,255,255,0.07)', border: 'none', color: C.gold, borderRadius: 999, padding: '8px 14px', fontSize: 12, fontWeight: 700, cursor: 'pointer' };
   return (
     <div style={{ paddingBottom: 40 }}>
-      <div style={{ marginBottom: 12 }}>
-        <button onClick={onBack} style={{ background: 'rgba(255,255,255,0.07)', border: 'none', color: C.text, borderRadius: 999, padding: '8px 14px', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>← Back</button>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+        <button onClick={onBack} style={{ ...pill, color: C.text, fontWeight: 600 }}>← Back</button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button onClick={makeImage} style={pill}>Image</button>
+          <button onClick={exportPdf} style={pill}>PDF</button>
+          {logo && <img src={logo} alt="" style={{ width: 28, height: 28, borderRadius: 7, objectFit: 'cover' }} />}
+        </div>
       </div>
       {header}
-      <Seg value={tab} onChange={setTab} options={[['stats', 'Stats'], ['insights', 'Insights'], ['players', 'Players'], ['matches', 'Matches']]} />
+      <Seg value={tab} onChange={setTab} options={[['report', 'Report'], ['box', 'Box score'], ['insights', 'Insights'], ['stats', 'Stats'], ['player', 'Player']]} />
       <div style={{ marginTop: 14 }}>
-        {tab === 'stats' && statsTab}
+        {tab === 'report' && reportTab}
+        {tab === 'box' && boxTab}
         {tab === 'insights' && insightsTab}
-        {tab === 'players' && playersTab}
-        {tab === 'matches' && matchesTab}
+        {tab === 'stats' && statsTab}
+        {tab === 'player' && playerTab}
       </div>
+
+      {pdfJob && n > 0 && (
+        <div style={{ position: 'absolute', left: -99999, top: 0, width: 760 }}>
+          <div ref={printRef}>
+            <h1>{pdfJob === 'player' && PX ? PX.p.name + ' · season' : `${teamName || BWD} season report`}</h1>
+            <div className="sub">{n} games · {A.wins}-{A.losses}</div>
+            {pdfJob === 'player' ? playerTab : (<>
+              <div className="sec">{reportTab}</div>
+              <div className="sec">{insightsTab}</div>
+              <div className="sec">{boxTab}</div>
+            </>)}
+          </div>
+        </div>
+      )}
+
+      {imgModal && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 9999, background: 'rgba(0,0,0,0.82)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 16, gap: 12 }}>
+          <img src={imgModal.url} alt="Report" style={{ maxWidth: '100%', maxHeight: '72vh', borderRadius: 14, boxShadow: '0 20px 60px rgba(0,0,0,0.6)' }} />
+          <div style={{ display: 'flex', gap: 10 }}>
+            <button onClick={shareImage} style={{ padding: '11px 22px', borderRadius: 999, border: 'none', background: C.gold, color: C.textDark || '#111', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>Share / Save</button>
+            <button onClick={() => { URL.revokeObjectURL(imgModal.url); setImgModal(null); }} style={{ padding: '11px 22px', borderRadius: 999, border: 'none', background: 'rgba(255,255,255,0.12)', color: '#fff', fontWeight: 700, fontSize: 14, cursor: 'pointer' }}>Close</button>
+          </div>
+          <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.6)' }}>You can also press and hold the image to save it.</div>
+        </div>
+      )}
     </div>
   );
 }
