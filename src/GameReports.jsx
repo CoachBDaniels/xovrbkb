@@ -1972,6 +1972,69 @@ async function drawOppCard(C, R, info) {
   return toPng(cv);
 }
 
+async function drawOppMapPage(C, R, info) {
+  const W = 1080, H = 1350, P = 64;
+  const { cv, ctx } = imgCanvas(C, W, H);
+  const gold = C.gold || '#c8a84b', muted = C.muted || '#9db3d4';
+  imgTxt(ctx, 'POST-GAME REPORT', P, 92, { size: 26, weight: 800, color: gold, ls: 3 });
+  imgTxt(ctx, 'Shooting by area', P, 168, { size: 62, weight: 800 });
+  imgTxt(ctx, `${R.oppName}  ·  vs ${info.usName}`, P, 216, { size: 30, weight: 500, color: muted });
+  const sc = (W - P * 2) / 1150, ox = P, oy = 400;
+  const shots = R.shotLog.filter(s => s.playerId === 'OPP' && typeof s.x === 'number');
+  const z = {};
+  ZONE_DEFS.forEach(d => { z[d.k] = { m: 0, a: 0 }; });
+  shots.forEach(s => { const k = zone14(s); z[k].a += 1; if (s.make) z[k].m += 1; });
+  ZONE_DEFS.forEach(d => {
+    const st = zoneStyle(z[d.k].m, z[d.k].a, d.e);
+    ctx.save(); ctx.translate(ox, oy); ctx.scale(sc, sc);
+    const p = new Path2D(d.d);
+    ctx.fillStyle = st.bg; ctx.fill(p); ctx.strokeStyle = '#3a3a3a'; ctx.lineWidth = 2 / sc; ctx.stroke(p);
+    ctx.restore();
+    const a = z[d.k].a;
+    imgTxt(ctx, a ? Math.round((z[d.k].m / a) * 100) + '%' : '–', ox + d.cx * sc, oy + (d.cy + 2) * sc + 10, { size: 36, weight: 800, color: st.fg, align: 'center' });
+    imgTxt(ctx, `${z[d.k].m}-${a}`, ox + d.cx * sc, oy + (d.cy + 44) * sc + 10, { size: 26, weight: 500, color: st.sub, align: 'center' });
+  });
+  // basket
+  ctx.fillStyle = '#fff'; imgRR(ctx, ox + 493 * sc, oy - 80 * sc, 164 * sc, 106 * sc, 16); ctx.fill();
+  ctx.strokeStyle = '#9b9ba8'; ctx.lineWidth = 6; imgRR(ctx, ox + 503 * sc, oy - 70 * sc, 144 * sc, 86 * sc, 8); ctx.stroke();
+  ctx.lineWidth = 5; imgRR(ctx, ox + 551 * sc, oy - 34 * sc, 48 * sc, 36 * sc, 3); ctx.stroke();
+  ctx.strokeStyle = '#e8802f'; ctx.lineWidth = 7; ctx.beginPath(); ctx.ellipse(ox + 575 * sc, oy + 28 * sc, 26 * sc, 10 * sc, 0, 0, Math.PI * 2); ctx.stroke();
+  const tot = shots.length, mk = shots.filter(s => s.make).length;
+  imgTxt(ctx, tot ? `${mk} of ${tot} shots made  ·  ${Math.round((mk / tot) * 100)}%` : 'Shot locations were not tagged for this game.', W / 2, 1230, { size: 30, weight: 600, color: muted, align: 'center' });
+  imgTxt(ctx, 'XOVR', W / 2, H - 22, { size: 20, weight: 800, color: 'rgba(255,255,255,0.35)', align: 'center', ls: 6 });
+  return toPng(cv);
+}
+
+async function pngToJpegBytes(blob) {
+  const bmp = await createImageBitmap(blob);
+  const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+  const x = c.getContext('2d'); x.fillStyle = '#0d1b2e'; x.fillRect(0, 0, c.width, c.height); x.drawImage(bmp, 0, 0);
+  const jb = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+  return { bytes: new Uint8Array(await jb.arrayBuffer()), w: c.width, h: c.height };
+}
+
+function makePdfFromJpegs(imgs) {
+  const enc = new TextEncoder(); const parts = []; let len = 0; const offs = [];
+  const push = (x) => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); len += b.length; };
+  const obj = (id, fn) => { offs[id] = len; push(`${id} 0 obj\n`); fn(); push('endobj\n'); };
+  const n = imgs.length;
+  push('%PDF-1.4\n');
+  obj(1, () => push('<< /Type /Catalog /Pages 2 0 R >>\n'));
+  obj(2, () => push(`<< /Type /Pages /Count ${n} /Kids [${imgs.map((_, i) => `${3 + 3 * i} 0 R`).join(' ')}] >>\n`));
+  imgs.forEach((im, i) => {
+    const pg = 3 + 3 * i, ct = 4 + 3 * i, ix = 5 + 3 * i;
+    const c = 'q 540 0 0 675 0 0 cm /Im0 Do Q';
+    obj(pg, () => push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 540 675] /Resources << /XObject << /Im0 ${ix} 0 R >> >> /Contents ${ct} 0 R >>\n`));
+    obj(ct, () => push(`<< /Length ${c.length} >>\nstream\n${c}\nendstream\n`));
+    obj(ix, () => { push(`<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${im.bytes.length} >>\nstream\n`); push(im.bytes); push('\nendstream\n'); });
+  });
+  const total = 3 + 3 * n, xref = len;
+  push(`xref\n0 ${total}\n0000000000 65535 f \n`);
+  for (let id = 1; id < total; id++) push(String(offs[id]).padStart(10, '0') + ' 00000 n \n');
+  push(`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
+
 const PRINT_CSS = `
 @page { size: letter; margin: 0.4in; }
 * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -2089,6 +2152,8 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
   const [pdfJob, setPdfJob] = useState(null);
   const printRef = useRef(null);
   const [oppMenu, setOppMenu] = useState(false);
+  const [pdfFile, setPdfFile] = useState(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const pdfWinRef = useRef(null);
   const BWD = 'BWD';
 
@@ -2778,13 +2843,25 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
       setImgModal({ url: URL.createObjectURL(blob), blob, name: `${R.oppName.replace(/[^A-Za-z0-9 ]/g, '')} post-game report.png` });
     } catch (e) { alert('Could not make the image. Try again.'); }
   };
-  const exportOppPdf = () => {
-    setOppMenu(false);
-    const w = window.open('', '_blank');
-    if (!w) { alert('Allow pop-ups for this site to export the PDF.'); return; }
-    try { w.document.write('<p style="font-family:sans-serif;padding:24px;color:#333">Preparing PDF…</p>'); } catch (e) { /* ignore */ }
-    pdfWinRef.current = w;
-    setPdfJob('opp');
+  const exportOppPdf = async () => {
+    setOppMenu(false); setPdfBusy(true);
+    try {
+      const info = { usName: teamName || BWD, dateStr };
+      const p1 = await drawOppCard(C, R, info);
+      const p2 = await drawOppMapPage(C, R, info);
+      const j1 = await pngToJpegBytes(p1), j2 = await pngToJpegBytes(p2);
+      const blob = makePdfFromJpegs([j1, j2]);
+      setPdfFile({ blob, url: URL.createObjectURL(blob), preview: URL.createObjectURL(p1), name: `${R.oppName.replace(/[^A-Za-z0-9 ]/g, '')} post-game report.pdf` });
+    } catch (e) { alert('Could not make the PDF. Try again.'); }
+    setPdfBusy(false);
+  };
+  const sharePdf = async () => {
+    if (!pdfFile) return;
+    try {
+      const file = new File([pdfFile.blob], pdfFile.name, { type: 'application/pdf' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: pdfFile.name });
+      else window.open(pdfFile.url, '_blank');
+    } catch (e) { /* cancelled */ }
   };
   const exportPdf = () => {
     const w = window.open('', '_blank');
@@ -2863,6 +2940,20 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
               <div className="sec">{boxTab}</div>
             </>)}
             </>)}
+          </div>
+        </div>
+      )}
+
+      {pdfBusy && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 9999, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontWeight: 700 }}>Making PDF…</div>
+      )}
+      {pdfFile && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 9999, background: 'rgba(0,0,0,0.82)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 16, gap: 12 }}>
+          <img src={pdfFile.preview} alt="PDF page 1" style={{ maxWidth: '100%', maxHeight: '68vh', borderRadius: 14, boxShadow: '0 20px 60px rgba(0,0,0,0.6)' }} />
+          <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.7)' }}>PDF, 2 pages: the report and the shot map</div>
+          <div style={{ display: 'flex', gap: 10 }}>
+            <button onClick={sharePdf} style={{ padding: '11px 22px', borderRadius: 999, border: 'none', background: C.gold, color: C.textDark || '#111', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>Share PDF</button>
+            <button onClick={() => { URL.revokeObjectURL(pdfFile.url); URL.revokeObjectURL(pdfFile.preview); setPdfFile(null); }} style={{ padding: '11px 22px', borderRadius: 999, border: 'none', background: 'rgba(255,255,255,0.12)', color: '#fff', fontWeight: 700, fontSize: 14, cursor: 'pointer' }}>Close</button>
           </div>
         </div>
       )}
