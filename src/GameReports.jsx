@@ -263,12 +263,23 @@ export function BoxScoreReport(props) {
   );
 }
 
+// Print from a hidden frame inside the app so the person never leaves it
+function openPrintFrame() {
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;border:0;opacity:0';
+  document.body.appendChild(frame);
+  const d = frame.contentDocument;
+  d.open();
+  setTimeout(() => { try { document.body.removeChild(frame); } catch (e) { /* ignore */ } }, 120000);
+  return { document: d, focus() {}, print() { try { frame.contentWindow.focus(); frame.contentWindow.print(); } catch (e) { /* ignore */ } } };
+}
+
 function BoxScoreReportInner({ team, teamName, logo, opponent, players, stats, minutesLog, checkInClock, onCourt, clockTotalSeconds, shotLog, court, lane, onClose, onPossessions, actionLog }) {
   // Print from a separate window so the live game page is never touched
   const handlePrint = () => {
     const el = document.getElementById('box-score-printable');
     if (!el) return;
-    const win = window.open('', '_blank');
+    const win = openPrintFrame();
     if (!win) { window.print(); return; }
     win.document.write(`<!DOCTYPE html><html><head><title>Box Score</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box;}body{font-family:Inter,sans-serif;color:#1a1a1a;margin:0;padding:16px;}table{width:100%;border-collapse:collapse;}@page{size:landscape;margin:8mm;}</style></head><body>${el.outerHTML}</body></html>`);
     win.document.close();
@@ -829,7 +840,7 @@ export function PossessionsReport({ game, players, opponent, teamName, onClose }
   const printPoss = () => {
     const el = document.getElementById('poss-printable');
     if (!el) return;
-    const win = window.open('', '_blank');
+    const win = openPrintFrame();
     if (!win) return;
     win.document.write(`<!DOCTYPE html><html><head><title>Possessions</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box;}body{font-family:Inter,sans-serif;color:#1a1a1a;margin:0;padding:16px;}table{width:100%;border-collapse:collapse;}@page{margin:10mm;}</style></head><body>${el.outerHTML}</body></html>`);
     win.document.close();
@@ -2142,6 +2153,100 @@ export function ShotMap({ shots, title }) {
   );
 }
 
+
+function ShotMapToggle({ us, opp, usName, oppName }) {
+  const [side, setSide] = useState('us');
+  const { colors: C } = useTheme();
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 2, padding: 3, background: 'rgba(255,255,255,0.06)', borderRadius: 12, marginBottom: 10 }}>
+        {[['us', usName], ['opp', oppName]].map(([k, l]) => (
+          <button key={k} onClick={() => setSide(k)} style={{ flex: 1, padding: '8px 4px', border: 'none', borderRadius: 9, fontSize: 12, fontWeight: side === k ? 700 : 500, background: side === k ? 'rgba(255,255,255,0.14)' : 'transparent', color: side === k ? C.gold : C.muted, cursor: 'pointer', boxShadow: 'none', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{l}</button>
+        ))}
+      </div>
+      <ShotMap shots={side === 'us' ? us : opp} />
+    </div>
+  );
+}
+
+// ---- PDF made inside the app (no new tab), shared through the phone's share sheet ----
+async function reportHtmlToPdf(inner) {
+  const W = 800, PH = 1000, S = 2, BG = '#0d1b2e';
+  const css = PRINT_CSS.replace('body {', '.pb {').replace('@page { size: letter; margin: 0.4in; }', '');
+  const frame = document.createElement('iframe');
+  frame.style.cssText = `position:fixed;left:-99999px;top:0;width:${W}px;height:1200px;border:0`;
+  document.body.appendChild(frame);
+  try {
+    const d = frame.contentDocument;
+    d.open();
+    d.write(`<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0}${css}</style></head><body><div class="pb">${inner}</div></body></html>`);
+    d.close();
+    await new Promise(r => setTimeout(r, 500));
+    const pb = d.querySelector('.pb');
+    const H = Math.ceil(pb.scrollHeight);
+    const secs = [...d.querySelectorAll('.sec')].map(e => Math.round(e.getBoundingClientRect().top)).filter(t => t > 160 && t < H - 4);
+    const breaks = [0, ...secs, H];
+    const xml = new XMLSerializer().serializeToString(pb);
+    const markup = `<div xmlns="http://www.w3.org/1999/xhtml"><style>${css}</style>${xml}</div>`;
+    const jpgs = []; let preview = null;
+    for (let bi = 0; bi < breaks.length - 1; bi++) {
+      for (let y = breaks[bi]; y < breaks[bi + 1]; y += PH) {
+        const segH = Math.min(PH, breaks[bi + 1] - y);
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${PH}" viewBox="0 ${y} ${W} ${PH}"><foreignObject x="0" y="0" width="${W}" height="${H}">${markup}</foreignObject></svg>`;
+        const img = new Image();
+        await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('render')); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); });
+        const c = document.createElement('canvas'); c.width = W * S; c.height = PH * S;
+        const x = c.getContext('2d'); x.fillStyle = BG; x.fillRect(0, 0, c.width, c.height);
+        x.drawImage(img, 0, 0, W * S, PH * S);
+        if (segH < PH) { x.fillStyle = BG; x.fillRect(0, segH * S, c.width, c.height - segH * S); }
+        const jb = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
+        if (!jb) throw new Error('canvas');
+        if (!preview) preview = await new Promise(r => c.toBlob(r, 'image/png'));
+        jpgs.push({ bytes: new Uint8Array(await jb.arrayBuffer()), w: c.width, h: c.height });
+      }
+    }
+    if (!jpgs.length) throw new Error('empty');
+    return { blob: makePdfFromJpegs(jpgs), preview, pages: jpgs.length };
+  } finally {
+    document.body.removeChild(frame);
+  }
+}
+
+function printInPage(inner, title) {
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;border:0;opacity:0';
+  document.body.appendChild(frame);
+  const d = frame.contentDocument;
+  d.open();
+  d.write(`<!doctype html><html><head><meta charset="utf-8"><title>${String(title || '').replace(/[<>&]/g, '')}</title><style>${PRINT_CSS}</style></head><body>${inner}</body></html>`);
+  d.close();
+  setTimeout(() => { try { frame.contentWindow.focus(); frame.contentWindow.print(); } catch (e) { /* ignore */ } }, 500);
+  setTimeout(() => { try { document.body.removeChild(frame); } catch (e) { /* ignore */ } }, 120000);
+}
+
+function PdfModal({ file, busy, onClose }) {
+  const { colors: C } = useTheme();
+  if (busy) return <div style={{ position: 'fixed', inset: 0, zIndex: 9999, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontWeight: 700 }}>Making PDF…</div>;
+  if (!file) return null;
+  const share = async () => {
+    try {
+      const f = new File([file.blob], file.name, { type: 'application/pdf' });
+      if (navigator.canShare && navigator.canShare({ files: [f] })) await navigator.share({ files: [f], title: file.name });
+      else { const a = document.createElement('a'); a.href = file.url; a.download = file.name; document.body.appendChild(a); a.click(); a.remove(); }
+    } catch (e) { /* cancelled */ }
+  };
+  return (
+    <div style={{ position: 'fixed', inset: 0, zIndex: 9999, background: 'rgba(0,0,0,0.82)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 16, gap: 12 }}>
+      <img src={file.preview} alt="PDF page 1" style={{ maxWidth: '100%', maxHeight: '68vh', borderRadius: 14, boxShadow: '0 20px 60px rgba(0,0,0,0.6)' }} />
+      <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.7)' }}>PDF, {file.pages} page{file.pages === 1 ? '' : 's'}</div>
+      <div style={{ display: 'flex', gap: 10 }}>
+        <button onClick={share} style={{ padding: '11px 22px', borderRadius: 999, border: 'none', background: C.gold, color: C.textDark || '#111', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>Share PDF</button>
+        <button onClick={onClose} style={{ padding: '11px 22px', borderRadius: 999, border: 'none', background: 'rgba(255,255,255,0.12)', color: '#fff', fontWeight: 700, fontSize: 14, cursor: 'pointer' }}>Close</button>
+      </div>
+    </div>
+  );
+}
+
 export function GameReportScreen({ team, game, onBack, onSeason }) {
   const { colors: C, teamName, logo, court, lane } = useTheme();
   const [players, setPlayers] = useState([]);
@@ -2154,7 +2259,6 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
   const [oppMenu, setOppMenu] = useState(false);
   const [pdfFile, setPdfFile] = useState(null);
   const [pdfBusy, setPdfBusy] = useState(false);
-  const pdfWinRef = useRef(null);
   const BWD = 'BWD';
 
   useEffect(() => {
@@ -2321,6 +2425,8 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
           ))}
         </Card>
       )}
+
+      <div style={{ marginTop: 26 }}><ShotMapToggle usName={teamName || BWD} oppName={R.oppName} us={R.shotLog.filter(s => s.playerId !== 'OPP' && typeof s.x === 'number')} opp={R.shotLog.filter(s => s.playerId === 'OPP' && typeof s.x === 'number')} /></div>
 
       <Title right={<div style={{ display: 'flex', gap: 10, fontSize: 10, color: muted }}><span>● Made</span><span>● Missed</span><span>● TO</span></div>}>Made, missed and turned over</Title>
       <Card>
@@ -2851,37 +2957,27 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
       const p2 = await drawOppMapPage(C, R, info);
       const j1 = await pngToJpegBytes(p1), j2 = await pngToJpegBytes(p2);
       const blob = makePdfFromJpegs([j1, j2]);
-      setPdfFile({ blob, url: URL.createObjectURL(blob), preview: URL.createObjectURL(p1), name: `${R.oppName.replace(/[^A-Za-z0-9 ]/g, '')} post-game report.pdf` });
+      setPdfFile({ blob, pages: 2, url: URL.createObjectURL(blob), preview: URL.createObjectURL(p1), name: `${R.oppName.replace(/[^A-Za-z0-9 ]/g, '')} post-game report.pdf` });
     } catch (e) { alert('Could not make the PDF. Try again.'); }
     setPdfBusy(false);
   };
-  const sharePdf = async () => {
-    if (!pdfFile) return;
-    try {
-      const file = new File([pdfFile.blob], pdfFile.name, { type: 'application/pdf' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: pdfFile.name });
-      else window.open(pdfFile.url, '_blank');
-    } catch (e) { /* cancelled */ }
-  };
   const exportPdf = () => {
-    const w = window.open('', '_blank');
-    if (!w) { alert('Allow pop-ups for this site to export the PDF.'); return; }
-    try { w.document.write('<p style="font-family:sans-serif;padding:24px;color:#333">Preparing PDF…</p>'); } catch (e) { /* ignore */ }
-    pdfWinRef.current = w;
     setPdfJob(tab === 'player' ? 'player' : 'team');
   };
   useEffect(() => {
     if (!pdfJob) return undefined;
-    const id = setTimeout(() => {
-      const w = pdfWinRef.current;
+    const id = setTimeout(async () => {
       const node = printRef.current;
-      if (!w || !node) { setPdfJob(null); return; }
-      const title = pdfJob === 'opp' ? R.oppName + ' post-game report' : (pdfJob === 'player' && PR ? PR.name + ' ' : '') + 'vs ' + R.oppName;
-      const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title.replace(/[<>&]/g, '')}</title><style>${PRINT_CSS}</style></head><body>${node.innerHTML}</body></html>`;
-      w.document.open(); w.document.write(html); w.document.close();
-      setTimeout(() => { try { w.focus(); w.print(); } catch (e) { /* ignore */ } }, 600);
-      setPdfJob(null);
-    }, 200);
+      if (!node) { setPdfJob(null); return; }
+      const title = (pdfJob === 'player' && PR ? PR.name + ' ' : '') + 'vs ' + R.oppName;
+      const inner = node.innerHTML;
+      setPdfBusy(true);
+      try {
+        const r = await reportHtmlToPdf(inner);
+        setPdfFile({ blob: r.blob, url: URL.createObjectURL(r.blob), preview: URL.createObjectURL(r.preview), pages: r.pages, name: `${title.replace(/[^A-Za-z0-9 ]/g, '')}.pdf` });
+      } catch (e) { printInPage(inner, title); }
+      setPdfBusy(false); setPdfJob(null);
+    }, 250);
     return () => clearTimeout(id);
   }, [pdfJob]);
 
@@ -2944,19 +3040,7 @@ export function GameReportScreen({ team, game, onBack, onSeason }) {
         </div>
       )}
 
-      {pdfBusy && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 9999, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontWeight: 700 }}>Making PDF…</div>
-      )}
-      {pdfFile && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 9999, background: 'rgba(0,0,0,0.82)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 16, gap: 12 }}>
-          <img src={pdfFile.preview} alt="PDF page 1" style={{ maxWidth: '100%', maxHeight: '68vh', borderRadius: 14, boxShadow: '0 20px 60px rgba(0,0,0,0.6)' }} />
-          <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.7)' }}>PDF, 2 pages: the report and the shot map</div>
-          <div style={{ display: 'flex', gap: 10 }}>
-            <button onClick={sharePdf} style={{ padding: '11px 22px', borderRadius: 999, border: 'none', background: C.gold, color: C.textDark || '#111', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>Share PDF</button>
-            <button onClick={() => { URL.revokeObjectURL(pdfFile.url); URL.revokeObjectURL(pdfFile.preview); setPdfFile(null); }} style={{ padding: '11px 22px', borderRadius: 999, border: 'none', background: 'rgba(255,255,255,0.12)', color: '#fff', fontWeight: 700, fontSize: 14, cursor: 'pointer' }}>Close</button>
-          </div>
-        </div>
-      )}
+      <PdfModal file={pdfFile} busy={pdfBusy} onClose={() => { if (pdfFile) { URL.revokeObjectURL(pdfFile.url); URL.revokeObjectURL(pdfFile.preview); } setPdfFile(null); }} />
 
       {oppMenu && (
         <div onClick={() => setOppMenu(false)} style={{ position: 'fixed', inset: 0, zIndex: 9998, background: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center', padding: 16 }}>
@@ -3176,7 +3260,8 @@ export function SeasonReportScreen({ team, games, players, onBack, onOpenGame })
   const [imgModal, setImgModal] = useState(null);
   const [pdfJob, setPdfJob] = useState(null);
   const printRef = useRef(null);
-  const pdfWinRef = useRef(null);
+  const [pdfFile, setPdfFile] = useState(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const BWD = 'BWD';
 
   const fin = useMemo(() => (games || []).filter(g => g.is_final && g.player_stats)
@@ -3371,6 +3456,8 @@ export function SeasonReportScreen({ team, games, players, onBack, onOpenGame })
           ))}
         </Card>
       </>)}
+
+      <div style={{ marginTop: 26 }}><ShotMapToggle usName={BWD} oppName="Opponents" us={RS.flatMap(R => R.shotLog.filter(s => s.playerId !== 'OPP' && typeof s.x === 'number'))} opp={RS.flatMap(R => R.shotLog.filter(s => s.playerId === 'OPP' && typeof s.x === 'number'))} /></div>
 
       <Title>Games</Title>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -3763,23 +3850,22 @@ export function SeasonReportScreen({ team, games, players, onBack, onOpenGame })
   };
   const exportPdf = () => {
     if (!n) return;
-    const w = window.open('', '_blank');
-    if (!w) { alert('Allow pop-ups for this site to export the PDF.'); return; }
-    try { w.document.write('<p style="font-family:sans-serif;padding:24px;color:#333">Preparing PDF…</p>'); } catch (e) { /* ignore */ }
-    pdfWinRef.current = w;
     setPdfJob(tab === 'player' ? 'player' : 'team');
   };
   useEffect(() => {
     if (!pdfJob) return undefined;
-    const id = setTimeout(() => {
-      const w = pdfWinRef.current, node = printRef.current;
-      if (!w || !node) { setPdfJob(null); return; }
+    const id = setTimeout(async () => {
+      const node = printRef.current;
+      if (!node) { setPdfJob(null); return; }
       const title = pdfJob === 'player' && PX ? PX.p.name + ' season' : 'Season report';
-      const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title.replace(/[<>&]/g, '')}</title><style>${PRINT_CSS}</style></head><body>${node.innerHTML}</body></html>`;
-      w.document.open(); w.document.write(html); w.document.close();
-      setTimeout(() => { try { w.focus(); w.print(); } catch (e) { /* ignore */ } }, 600);
-      setPdfJob(null);
-    }, 200);
+      const inner = node.innerHTML;
+      setPdfBusy(true);
+      try {
+        const r = await reportHtmlToPdf(inner);
+        setPdfFile({ blob: r.blob, url: URL.createObjectURL(r.blob), preview: URL.createObjectURL(r.preview), pages: r.pages, name: `${title.replace(/[^A-Za-z0-9 ]/g, '')}.pdf` });
+      } catch (e) { printInPage(inner, title); }
+      setPdfBusy(false); setPdfJob(null);
+    }, 250);
     return () => clearTimeout(id);
   }, [pdfJob]);
 
@@ -3817,6 +3903,8 @@ export function SeasonReportScreen({ team, games, players, onBack, onOpenGame })
           </div>
         </div>
       )}
+
+      <PdfModal file={pdfFile} busy={pdfBusy} onClose={() => { if (pdfFile) { URL.revokeObjectURL(pdfFile.url); URL.revokeObjectURL(pdfFile.preview); } setPdfFile(null); }} />
 
       {imgModal && (
         <div style={{ position: 'fixed', inset: 0, zIndex: 9999, background: 'rgba(0,0,0,0.82)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: 16, gap: 12 }}>
